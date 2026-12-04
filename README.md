@@ -49,7 +49,8 @@ Proven:
 
 Not proven (pending): Falco detection and the alert path, time-to-detect; NetworkPolicy stage; SLO, error-budget alert, recovery and time-to-restore; AWS identity (short-lived scoped credentials, CloudTrail evidence); the compliance map.
 
-By design, not gaps to fix: the API has no authentication, so anyone who can reach it can open accounts and move money. There are no idempotency keys, so a client retrying after a lost reply can double-spend. `/diag` on `v2` resolves names, which can map cluster-internal services and cause outbound DNS; that is reconnaissance help, and the NetworkPolicy and Falco stages are what answer it.
+By design, not gaps to fix: the API has no authentication, so anyone who can reach it can open accounts and move money. There are no idempotency keys, so a client retrying after a lost reply can double-spend. `/diag` on `v2` resolves names, which can map cluster-internal services and cause outbound DNS; that is reconnaissance help, and the NetworkPolicy and Falco stages are what answer it. Falco does not see DNS exfiltration through the allow-listed port 53, nor tunnelling out through the Postgres Service; see docs/decisions.md "Falco detector limits".
+
 
 ## Known differences from the design
 

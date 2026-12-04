@@ -149,11 +149,9 @@ falco: lint-falco
 	helm repo add falcosecurity https://falcosecurity.github.io/charts --force-update >/dev/null
 	set -e; tmp=$$(mktemp); trap 'rm -f $$tmp' EXIT; chmod 600 $$tmp; \
 	{ echo "customRules:"; echo "  lab-rules.yaml: |-"; sed 's/^/    /' falco/rules.yaml; } > $$tmp; \
-	tok=$$(sed -n 's/^TELEGRAM_TOKEN=//p' .env 2>/dev/null | tail -n1 | tr -d '\r'); \
-	chat=$$(sed -n 's/^TELEGRAM_CHAT_ID=//p' .env 2>/dev/null | tail -n1 | tr -d '\r'); \
-	if [ -n "$$tok" ] && [ -n "$$chat" ]; then \
-	  printf 'falcosidekick:\n  config:\n    telegram:\n      token: "%s"\n      chatid: "%s"\n      minimumpriority: warning\n' "$$tok" "$$chat" >> $$tmp; \
-	  echo "falco: Telegram output ON"; \
+	grep -q 'Lab API unexpected process' $$tmp || { echo "falco: lab rules missing from rendered values" >&2; exit 1; }; \
+	tg=$$(bash scripts/falco-telegram.sh); \
+	if [ -n "$$tg" ]; then printf '%s\n' "$$tg" >> $$tmp; echo "falco: Telegram output ON"; \
 	else echo "falco: Telegram output OFF (no TELEGRAM_TOKEN + TELEGRAM_CHAT_ID in .env), alerts go to logs only"; fi; \
 	helm upgrade --install falco falcosecurity/falco --version $(FALCO_CHART_VERSION) -n falco --create-namespace \
 	  -f falco/values.yaml -f $$tmp --wait --timeout 5m
@@ -163,6 +161,7 @@ falco: lint-falco
 # empty and a broken file.
 lint-falco:
 	bash scripts/lint-falco.sh --selftest
+	bash scripts/falco-telegram.sh --selftest
 	bash scripts/lint-falco.sh
 
 # Alerts as Falcosidekick received them (JSON payloads). make events SINCE=2m RULE='Lab API' FOLLOW=1

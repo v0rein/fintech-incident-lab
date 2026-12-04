@@ -14,10 +14,12 @@
 # Ordinary v1 /diag use runs `sh -c "getent hosts <name>"`. Only that exact shape is exempt; a `;`, `|`, `&`,
 # `$()`, backtick, space or redirect in the host breaks the regex, so an injected command still alerts (its sh
 # cmdline carries the whole payload). A hand-typed `sh -c "getent hosts foo"` is exempt too: harmless, accepted.
+# The host is capped at 253 chars (max DNS name). Falco truncates proc.cmdline at ~4096 bytes, so an unbounded
+# `+` let a padded payload (`x<4100 chars>; <cmd>`) lose its tail and still match; with the cap it cannot.
 - macro: lab_diag_benign
   condition: >
-    ((proc.name = sh and proc.cmdline regex '^sh -c getent hosts [A-Za-z0-9.-]+$')
-    or (proc.name = getent and proc.cmdline regex '^getent hosts [A-Za-z0-9.-]+$'))
+    ((proc.name = sh and proc.cmdline regex '^sh -c getent hosts [A-Za-z0-9.-]{1,253}$')
+    or (proc.name = getent and proc.cmdline regex '^getent hosts [A-Za-z0-9.-]{1,253}$'))
 
 # kind runs a root hook (/kind/bin/mount-product-files.sh and its jq/cp children) inside every container at start,
 # before the API runs. Runtime plumbing, not the app, and kind-specific.

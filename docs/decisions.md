@@ -40,3 +40,12 @@ It is the only allowlisted image. The hardening policy still applies to it and i
 
 ### Task 10 test client
 The in-cluster client that tests NetworkPolicy ingress must NOT run in `lab`: an unsigned image as root would be denied twice. It runs in a separate namespace `lab-client`, outside both policies. That is also the more realistic test (it crosses a namespace boundary), and the NetworkPolicy must then allow ingress to the API from that namespace (or the test proves it is blocked). Do not weaken the policies or add exceptions for it.
+
+### Falco detector limits and known gaps
+Rules: `falco/rules.yaml`. What they do not cover, on purpose or because it cannot be done here:
+- **Telegram token in the cluster.** When configured, it lands in the falcosidekick release Secret and is readable with `helm get values falco -n falco` by anyone with cluster-admin. Unavoidable with this chart; acknowledged. It never goes into a tracked file or onto a command line (`make falco` writes a mode-600 temp file).
+- **DNS exfiltration is not detected.** Egress to port 53 on the service CIDR is allow-listed (the API needs DNS), so data smuggled out in a benign-shaped hostname passes the outbound rule. Same for the `/diag` v2 name resolution noted in the README.
+- **Tunnelling through the Postgres Service is not detected.** Its destination and port are the legitimate ones.
+- **Output is one alert per spawned process**, not per attack. MTTD must take the FIRST lab-rule alert at or after the stage-1 start.
+- **Warm-up after a Falco restart: 5 to 40 s** before the first alert on an already-running pod (measured in Task 9). Task 12 must wait it out (a canary exec, or wait for the first alert) or a run records "not detected".
+- **The benign `/diag` exemption is capped at 253 host characters.** Falco truncates `proc.cmdline` at about 4096 bytes, so an unbounded pattern let a padded payload lose its tail and still match the exemption (found in review, fixed). Any exemption regex over `proc.cmdline` must be length-bounded.
