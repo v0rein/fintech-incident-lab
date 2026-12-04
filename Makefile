@@ -149,13 +149,13 @@ falco: lint-falco
 	helm repo add falcosecurity https://falcosecurity.github.io/charts --force-update >/dev/null
 	set -e; tmp=$$(mktemp); trap 'rm -f $$tmp' EXIT; chmod 600 $$tmp; \
 	{ echo "customRules:"; echo "  lab-rules.yaml: |-"; sed 's/^/    /' falco/rules.yaml; } > $$tmp; \
-	grep -q 'Lab API unexpected process' $$tmp || { echo "falco: lab rules missing from rendered values" >&2; exit 1; }; \
 	tg=$$(bash scripts/falco-telegram.sh); \
 	if [ -n "$$tg" ]; then printf '%s\n' "$$tg" >> $$tmp; echo "falco: Telegram output ON"; \
 	else echo "falco: Telegram output OFF (no TELEGRAM_TOKEN + TELEGRAM_CHAT_ID in .env), alerts go to logs only"; fi; \
 	helm upgrade --install falco falcosecurity/falco --version $(FALCO_CHART_VERSION) -n falco --create-namespace \
 	  -f falco/values.yaml -f $$tmp --wait --timeout 5m
 	kubectl -n falco rollout status ds/falco --timeout=180s
+	bash scripts/check-falco-loaded.sh
 
 # Offline: validates falco/rules.yaml with the pinned Falco image, after proving the linter itself rejects an
 # empty and a broken file.

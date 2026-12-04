@@ -11,6 +11,19 @@ img=$(sed -n 's/^FALCO_IMAGE=//p' "$root/tools.env")
 
 required=("Lab API unexpected process" "Lab API sensitive file read" "Lab API unexpected outbound connection")
 
+# True if the rule block (its "- rule:" line up to the next top-level "- " item) has an `enabled: false` key.
+# Per-rule on purpose: other items (macros, a future disabled non-lab rule) may legitimately say it. Tolerates
+# spacing, case and quotes: `enabled:false`, `enabled : false`, `enabled: False`, `enabled: "false"`, `'false'`.
+# POSIX awk has no \s, so [ \t]. A flow-style rule (`- {rule: ..., enabled: false}`) is not matched; the
+# required-name check above already insists on the block form `- rule: NAME`.
+rule_disabled() { # $1 rule name, $2 file
+  awk -v n="- rule: $1" '
+    $0 == n { inb = 1; next }
+    /^- /   { inb = 0 }
+    inb && /^[ \t]*enabled[ \t]*:[ \t]*["\047]?[Ff][Aa][Ll][Ss][Ee]/ { bad = 1 }
+    END { exit !bad }' "$2"
+}
+
 lint() {
   local f=$1 out rc=0 r
   [ -s "$f" ] || { echo "lint FAIL: $f is missing or empty" >&2; return 1; }
@@ -22,8 +35,7 @@ lint() {
 ' "$out" | sed -n '/with warnings/,$p' >&2; echo "lint FAIL: falco warnings in $f" >&2; return 1; fi
   for r in "${required[@]}"; do
     grep -qxF -- "- rule: $r" "$f" || { echo "lint FAIL: rule '$r' missing from $f" >&2; return 1; }
-    # the rule block (from its "- rule:" line to the next top-level item) must not carry `enabled: false`
-    if awk -v n="- rule: $r" '$0 == n {inb=1; next} /^- / {inb=0} inb && /^[ ]+enabled:[ ]*false/ {bad=1} END {exit !bad}' "$f"; then
+    if rule_disabled "$r" "$f"; then
       echo "lint FAIL: rule '$r' is disabled (enabled: false) in $f" >&2; return 1
     fi
   done
@@ -38,6 +50,21 @@ if [ "${1:-}" = "--selftest" ]; then
     if lint "$tmp/$f.yaml" 2>/dev/null; then echo "selftest FAIL: $f file passed lint" >&2; exit 1; fi
     echo "selftest ok: $f file rejected"
   done
+  # Every spelling of a disabled lab rule must fail, and the unmodified file must pass the same check.
+  for v in 'enabled: false' 'enabled:false' 'enabled : false' 'enabled: False' 'enabled: "false"' "enabled: 'false'"; do
+    for r in "${required[@]}"; do
+      awk -v n="- rule: $r" -v ins="  $v" '{print} $0 == n {print ins}' "$root/falco/rules.yaml" > "$tmp/dis.yaml"
+      rule_disabled "$r" "$tmp/dis.yaml" || { echo "selftest FAIL: '$v' on '$r' not detected" >&2; exit 1; }
+      for o in "${required[@]}"; do
+        [ "$o" = "$r" ] || ! rule_disabled "$o" "$tmp/dis.yaml" || { echo "selftest FAIL: '$v' on '$r' blamed '$o'" >&2; exit 1; }
+      done
+    done
+    echo "selftest ok: disabled via '$v' detected on each lab rule"
+  done
+  for r in "${required[@]}"; do
+    ! rule_disabled "$r" "$root/falco/rules.yaml" || { echo "selftest FAIL: real rules.yaml reads as disabled ($r)" >&2; exit 1; }
+  done
+  echo "selftest ok: unmodified rules.yaml has no disabled lab rule"
   exit 0
 fi
 lint "${1:-$root/falco/rules.yaml}"
