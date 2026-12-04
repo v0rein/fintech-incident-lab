@@ -53,7 +53,7 @@ spec:
   containers:
   - name: s
     image: kind-registry:5000/busybox:1.37
-    command: ["sh","-c","echo ok > /www.html; mkdir -p /w; echo ok > /w/index.html; httpd -p 81 -h /w; exec httpd -f -p 80 -h /w"]
+    command: ["sh","-c","mkdir -p /w; echo ok > /w/index.html; httpd -p 81 -h /w; exec httpd -f -p 80 -h /w"]
 ---
 apiVersion: v1
 kind: Pod
@@ -106,6 +106,30 @@ spec:
 ```
 
 Probe from client: `kubectl -n nptest exec client -- wget -q -T 4 -O- http://<ip>:<port>`.
+
+## Follow-up checks (after review, same day)
+
+Run by the orchestrator in a fresh namespace, busybox `nslookup -timeout=3 kubernetes.default.svc.cluster.local`:
+
+| Policy state | Result |
+|---|---|
+| none | `Address: 10.96.0.1` |
+| default-deny Ingress+Egress | `connection timed out; no servers could be reached` |
+| default-deny + allow egress to `kube-system` pods `k8s-app=kube-dns` on UDP/TCP 53 | `Address: 10.96.0.1` |
+
+The DNS allow that later tasks copy (Task 10):
+
+```yaml
+egress:
+- to:
+  - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
+    podSelector: {matchLabels: {k8s-app: kube-dns}}
+  ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}]
+```
+
+Registry reachable from inside a pod, not only through containerd: `wget -O- http://kind-registry:5000/v2/` from a pod printed `{}`. Kyverno (Task 4) dials the registry from its own pod, so this is the path that matters there.
+
+Reproduce order for the main test: `make cluster`; push busybox (above); apply namespace and pods; `kubectl -n nptest get pod -o wide` for the IPs; probe each destination; apply the three policies; probe again. Memory: `docker stats --no-stream --format '{{.Name}} {{.MemUsage}}'`. The probe results in the table were typed from terminal output, not saved to files. Re-push images after every `make cluster-down`, since the registry and its volume are removed.
 
 ## Surprising
 

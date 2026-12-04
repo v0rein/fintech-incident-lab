@@ -6,12 +6,14 @@ NAME=incident-lab
 REG=kind-registry
 # Digest of registry:2 (checked 2026-12-04).
 REG_IMAGE=registry@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373
-export KUBECONFIG=${KUBECONFIG:-$root/.kube/config}
+# Always the repo's own kubeconfig: never write a kind context into the user's.
+export KUBECONFIG=$root/.kube/config
 
 up() {
   mkdir -p "$(dirname "$KUBECONFIG")"
   if [ "$(docker inspect -f '{{.State.Running}}' "$REG" 2>/dev/null || true)" != true ]; then
-    docker rm -f "$REG" >/dev/null 2>&1 || true
+    # -v: registry:2 declares an anonymous volume, so a plain rm leaks it on every recreate.
+    docker rm -fv "$REG" >/dev/null 2>&1 || true
     docker run -d --restart=always -p 127.0.0.1:5001:5000 --network bridge --name "$REG" "$REG_IMAGE" >/dev/null
   fi
   if kind get clusters | grep -qx "$NAME"; then
@@ -33,7 +35,11 @@ up() {
 
 down() {
   kind delete cluster --name "$NAME"
-  docker rm -f "$REG" >/dev/null 2>&1 || true
+  docker rm -fv "$REG" >/dev/null 2>&1 || true
 }
 
-"${1:?usage: cluster.sh up|down}"
+case "${1:-}" in
+  up) up ;;
+  down) down ;;
+  *) echo "usage: cluster.sh up|down" >&2; exit 2 ;;
+esac
