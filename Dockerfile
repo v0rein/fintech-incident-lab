@@ -13,7 +13,7 @@ RUN go build -trimpath -ldflags='-s -w' -o /out/api ./cmd/api
 RUN go build -trimpath -ldflags='-s -w' -tags lab_unsafe -o /out/api-unsafe ./cmd/api
 
 # v1: has a shell on purpose, so the injection has something to run.
-FROM alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2 AS runtime-unsafe
+FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS runtime-unsafe
 COPY --from=build /out/api-unsafe /usr/local/bin/api
 USER 65532:65532
 EXPOSE 8080
