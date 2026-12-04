@@ -8,7 +8,7 @@ The app is a Go transfer API with Postgres (accounts, transfers). It ships with 
 
 | # | Stage | Control | Status |
 |---|---|---|---|
-| 1 | Attacker gets a shell in the API pod via `/diag` | Falco rules: shell spawned, sensitive file read, unexpected outbound | Pending. Spike 02 shows Falco runs here and names pod and container; the lab rules and alert path are not written |
+| 1 | Attacker gets a shell in the API pod via `/diag` | Falco rules: shell spawned, sensitive file read, unexpected outbound | **Proven locally**, `make falco` + `make events`: a shell injected through `/diag` with no TTY is alerted in about 0.1 to 0.2 s (Falcosidekick log), and 5,600+ ordinary requests per run raise zero lab-rule alerts. Telegram delivery is wired but not exercised. Limits: `docs/decisions.md` |
 | 2 | Attacker launches their own pod: unsigned image, privileged, root, host mounts | Kyverno admission (`policies/`) | **Proven**, `make demo-admission` |
 | 3 | Attacker reaches other services or sends data out | NetworkPolicy default-deny with explicit allows | Pending. Spike 01 shows the default CNI enforces policy; the lab policies are not written |
 | 4 | Attacker uses cloud credentials found in the pod | Short-lived credentials scoped to one S3 prefix | Pending, AWS half not started |
@@ -45,9 +45,10 @@ Proven:
 
 - Admission control in namespace `lab`: unsigned images, other registries, privileged pods, added capabilities, root, missing limits, `hostPID`/`hostIPC`/`hostNetwork`, `hostPath`, `hostPort` and non-allowlisted volume types are denied, each with its own reason (`make demo-admission`, and offline `make test-policies`: 37 Kyverno CLI results plus a one-reason-per-fixture check). The signed, hardened API is admitted.
 - Money invariant: zero or negative amounts, same-account, unknown-account and overdraft transfers change no balance; 2000 concurrent transfers conserve the total (unit tests, and Postgres integration tests).
+- Falco stage 1 (`make falco`, `make events`): three lab rules on the `api` container (unexpected process, sensitive file read, unexpected outbound). The `/diag` injection with no TTY fires the process rule, which the stock "Terminal shell in container" rule does not. A padded payload past Falco's ~4096-byte cmdline truncation still alerts (the benign-`getent` exemption is capped at 253 characters); ordinary traffic and `make smoke` give zero lab-rule alerts. `make lint-falco` validates the rules offline and runs as the `falco-lint` CI job.
 - `make check-images`: the `v2` image has no shell and its binary lacks the unsafe command string; `v1` has both. This is a CI gate, so the planted weakness cannot reach `v2`.
 
-Not proven (pending): Falco detection and the alert path, time-to-detect; NetworkPolicy stage; SLO, error-budget alert, recovery and time-to-restore; AWS identity (short-lived scoped credentials, CloudTrail evidence); the compliance map.
+Not proven (pending): end-to-end time-to-detect with the attack script (Task 10; the 0.1 to 0.2 s above is a manual measurement of one alert, Telegram not included); NetworkPolicy stage; SLO, error-budget alert, recovery and time-to-restore; AWS identity (short-lived scoped credentials, CloudTrail evidence); the compliance map.
 
 By design, not gaps to fix: the API has no authentication, so anyone who can reach it can open accounts and move money. There are no idempotency keys, so a client retrying after a lost reply can double-spend. `/diag` on `v2` resolves names, which can map cluster-internal services and cause outbound DNS; that is reconnaissance help, and the NetworkPolicy and Falco stages are what answer it. Falco does not see DNS exfiltration through the allow-listed port 53, nor tunnelling out through the Postgres Service; see docs/decisions.md "Falco detector limits".
 
@@ -68,6 +69,7 @@ By design, not gaps to fix: the API has no authentication, so anyone who can rea
 |---|---|
 | `go-test` | `make test`, `make test-int` (pinned Postgres container), `make vet-unsafe` |
 | `policy-test` | `make tools`, then `make test-policies` with the pinned Kyverno CLI, offline |
+| `falco-lint` | `make lint-falco`: the pinned Falco image validates `falco/rules.yaml` offline (warnings fail, all three lab rules must exist and be enabled); selftests prove the linter rejects an empty and a broken file and every spelling of `enabled: false` |
 | `gitleaks` | full history of `HEAD`, fails on any finding or zero commits scanned |
 | `image-build` | builds `v1` and `v2` (no push), then `make check-images` |
 | `govulncheck` | pinned `govulncheck` against the module, in the pinned Go image; fails on any reachable advisory, no ignore list |
