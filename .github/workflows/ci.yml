@@ -57,6 +57,19 @@ jobs:
       - name: kyverno test, deny-reason check, offline parse of the signature policy
         run: make test-policies
 
+  falco-lint:
+    name: falco rules lint (pinned falco image, offline)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Linter rejects an empty and a broken file, then validates falco/rules.yaml (warnings fail)
+        run: make lint-falco
+
   gitleaks:
     name: gitleaks (full history)
     runs-on: ubuntu-24.04
@@ -118,7 +131,7 @@ jobs:
     timeout-minutes: 5
     permissions: {}
     if: always()
-    needs: [go-test, policy-test, gitleaks, image-build, govulncheck]
+    needs: [go-test, policy-test, falco-lint, gitleaks, image-build, govulncheck]
     env:
       RESULTS: ${{ toJSON(needs) }}
     steps:

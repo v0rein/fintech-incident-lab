@@ -1,0 +1,81 @@
+# Lab rules: watch only the `api` container in namespace `lab`. Shipped with the chart through customRules
+# (see `make falco`), so they are versioned here, not pulled by falcoctl.
+# Self-contained on purpose: macros are prefixed lab_ so they can never override a stock macro, and nothing
+# here depends on the moving falco-rules:5 tag.
+# Lint offline with `make lint-falco`.
+
+- macro: lab_api_container
+  condition: (container.name = api and k8s.ns.name = lab)
+
+# The API's own binary. Anything else exec'd inside the container is unexpected.
+- macro: lab_api_binary
+  condition: (proc.exepath = /usr/local/bin/api)
+
+# Ordinary v1 /diag use runs `sh -c "getent hosts <name>"`. Only that exact shape is exempt; a `;`, `|`, `&`,
+# `$()`, backtick, space or redirect in the host breaks the regex, so an injected command still alerts (its sh
+# cmdline carries the whole payload). A hand-typed `sh -c "getent hosts foo"` is exempt too: harmless, accepted.
+- macro: lab_diag_benign
+  condition: >
+    ((proc.name = sh and proc.cmdline regex '^sh -c getent hosts [A-Za-z0-9.-]+$')
+    or (proc.name = getent and proc.cmdline regex '^getent hosts [A-Za-z0-9.-]+$'))
+
+# kind runs a root hook (/kind/bin/mount-product-files.sh and its jq/cp children) inside every container at start,
+# before the API runs. Runtime plumbing, not the app, and kind-specific.
+# Root only: the app and anything injected into it run as uid 65532, so a renamed process cannot use this.
+- macro: lab_kind_start_hook
+  condition: >
+    (user.uid = 0 and (proc.pname = mount-product-f
+    or proc.cmdline startswith "mount-product-f /kind/bin/mount-product-files.sh"))
+
+# 1. Any process other than the API binary. No TTY condition: the /diag injection has no terminal, so the
+#    stock "Terminal shell in container" rule (proc.tty != 0) stays silent for it.
+- rule: Lab API unexpected process
+  desc: A process other than the API binary was spawned in the lab api container (shell, injected command, kubectl exec).
+  condition: >
+    evt.type in (execve, execveat) and lab_api_container
+    and not lab_api_binary and not lab_diag_benign and not lab_kind_start_hook
+  output: >
+    Unexpected process in lab api container (user=%user.name process=%proc.name exe=%proc.exepath
+    cmdline=%proc.cmdline parent=%proc.pname parent_cmdline=%proc.pcmdline tty=%proc.tty
+    ns=%k8s.ns.name pod=%k8s.pod.name container=%container.name id=%container.id)
+  priority: CRITICAL
+  tags: [lab, shell, mitre_execution]
+
+# 2. Credentials and process environment (holds DATABASE_URL). The Go runtime itself reads none of these.
+#    Matches the open() attempt by path (evt.arg.name), not the resulting fd: the injected shell runs as uid 65532,
+#    so /etc/shadow is denied (EACCES) and a failed open has no fd, yet the attempt is exactly what to alert on.
+- macro: lab_sensitive_path
+  condition: >
+    (evt.arg.name in (/etc/shadow, /etc/gshadow, /etc/sudoers)
+    or evt.arg.name startswith /etc/sudoers.d/ or evt.arg.name startswith /etc/ssh/ or evt.arg.name startswith /root/
+    or evt.arg.name startswith /var/run/secrets/ or evt.arg.name startswith /run/secrets/
+    or evt.arg.name glob '/proc/*/environ')
+
+- rule: Lab API sensitive file read
+  desc: A credential file or a process environment was opened for reading in the lab api container.
+  condition: >
+    evt.type in (open, openat, openat2) and evt.is_open_read = true
+    and lab_api_container and lab_sensitive_path
+  output: >
+    Sensitive file read in lab api container (file=%evt.arg.name user=%user.name process=%proc.name
+    cmdline=%proc.cmdline parent=%proc.pname ns=%k8s.ns.name pod=%k8s.pod.name container=%container.name)
+  priority: WARNING
+  tags: [lab, filesystem, mitre_credential_access]
+
+# 3. Expected egress: DNS and Postgres, both to cluster Services (kind defaults: service CIDR 10.96.0.0/16;
+#    the connect() destination is the ClusterIP, kube-proxy rewrites it later), and loopback.
+- macro: lab_expected_dest
+  condition: >
+    ((fd.snet in ("10.96.0.0/16") and fd.sport in (53, 5432))
+    or fd.snet in ("127.0.0.0/8", "::1/128"))
+
+- rule: Lab API unexpected outbound connection
+  desc: The lab api container opened a connection to something other than DNS or its Postgres Service.
+  condition: >
+    evt.type = connect and fd.typechar in (4, 6) and lab_api_container and not lab_expected_dest
+  output: >
+    Unexpected outbound connection from lab api container (dest=%fd.sip:%fd.sport proto=%fd.l4proto
+    user=%user.name process=%proc.name cmdline=%proc.cmdline parent=%proc.pname
+    ns=%k8s.ns.name pod=%k8s.pod.name container=%container.name)
+  priority: WARNING
+  tags: [lab, network, mitre_exfiltration]
