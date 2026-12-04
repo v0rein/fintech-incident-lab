@@ -1,0 +1,8 @@
+.env
+.env.*
+!.env.example
+.kube/
+.bin/
+.keys/
+.impeccable/
+evidence/**/raw/
