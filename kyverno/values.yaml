@@ -1,0 +1,19 @@
+# Lean Kyverno for the lab (chart kyverno/kyverno 3.10.0, app v1.20.0).
+# Only the admission controller is needed for image verification and pod hardening.
+admissionController:
+  replicas: 1
+backgroundController:
+  enabled: false
+cleanupController:
+  enabled: false
+reportsController:
+  enabled: false
+features:
+  admissionReports: {enabled: false}
+  aggregateReports: {enabled: false}
+  policyReports: {enabled: false}
+  validatingAdmissionPolicyReports: {enabled: false}
+  backgroundScan: {enabled: false}
+  registryClient:
+    # Plain-HTTP lab registry (kind-registry:5000). Applies to the admission controller's registry client as a whole.
+    allowInsecure: true
