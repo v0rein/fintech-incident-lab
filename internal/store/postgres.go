@@ -69,7 +69,9 @@ func (p *Postgres) Transfer(ctx context.Context, from, to string, amount int64) 
 	if err != nil {
 		return err
 	}
-	defer func() { _ = tx.Rollback(ctx) }() // no-op after Commit
+	// WithoutCancel: a cancelled request context would abort the rollback too,
+	// and pgx then discards the connection instead of returning it to the pool.
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }() // no-op after Commit
 
 	rows, err := tx.Query(ctx, `SELECT id, balance FROM accounts WHERE id = ANY($1) ORDER BY id FOR UPDATE`, []string{from, to})
 	if err != nil {

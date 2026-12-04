@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"math"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -21,17 +22,22 @@ func mustBalance(t *testing.T, s Store, id string) int64 {
 func TestMemoryStore_Transfer_PreservesTotal(t *testing.T) {
 	ctx := context.Background()
 	m := NewMemory()
-	a, _ := m.CreateAccount(ctx, "a", 1000)
-	b, _ := m.CreateAccount(ctx, "b", 500)
+	a, _ := m.CreateAccount(ctx, "a", 10_000)
+	b, _ := m.CreateAccount(ctx, "b", 5_000)
 
-	// 100 x 7 from a and 100 x 3 from b. Neither balance can run dry, so all
-	// 200 must succeed: a = 1000-700+300 = 600, b = 500+700-300 = 900.
+	// 1000 x 7 from a and 1000 x 3 from b. Neither balance can run dry, so all
+	// 2000 must succeed: a = 10000-7000+3000 = 6000, b = 5000+7000-3000 = 9000.
+	// The start barrier releases every goroutine at once; without it each one
+	// can finish before the next begins and a missing mutex goes unnoticed.
+	const n = 2000
+	start := make(chan struct{})
 	var ok atomic.Int64
 	var wg sync.WaitGroup
-	for i := 0; i < 200; i++ {
+	for i := 0; i < n; i++ {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
+			<-start
 			var err error
 			if i%2 == 0 {
 				err = m.Transfer(ctx, a.ID, b.ID, 7)
@@ -45,13 +51,36 @@ func TestMemoryStore_Transfer_PreservesTotal(t *testing.T) {
 			ok.Add(1)
 		}(i)
 	}
+	close(start)
 	wg.Wait()
 
-	if ok.Load() != 200 {
-		t.Fatalf("successful transfers = %d, want 200", ok.Load())
+	if ok.Load() != n {
+		t.Fatalf("successful transfers = %d, want %d", ok.Load(), n)
 	}
-	if ba, bb := mustBalance(t, m, a.ID), mustBalance(t, m, b.ID); ba != 600 || bb != 900 {
-		t.Fatalf("a=%d b=%d, want a=600 b=900", ba, bb)
+	if ba, bb := mustBalance(t, m, a.ID), mustBalance(t, m, b.ID); ba != 6000 || bb != 9000 {
+		t.Fatalf("a=%d b=%d, want a=6000 b=9000", ba, bb)
+	}
+}
+
+// The overflow guard in Transfer is unreachable through the API, because
+// MaxOpening caps every account. Seed the balance directly so the guard is
+// still covered: in the memory store it is the only thing standing between a
+// hostile total and a silent int64 wrap.
+func TestMemoryStore_Transfer_Rejects_Balance_Overflow(t *testing.T) {
+	ctx := context.Background()
+	m := NewMemory()
+	a, _ := m.CreateAccount(ctx, "a", 100)
+	b, _ := m.CreateAccount(ctx, "b", 0)
+	m.accs[b.ID].Balance = math.MaxInt64
+
+	if err := m.Transfer(ctx, a.ID, b.ID, 100); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("Transfer into a MaxInt64 balance: err = %v, want ErrInvalid", err)
+	}
+	if got := mustBalance(t, m, a.ID); got != 100 {
+		t.Fatalf("source balance = %d, want 100 (unchanged)", got)
+	}
+	if got := mustBalance(t, m, b.ID); got != math.MaxInt64 {
+		t.Fatalf("destination balance = %d, want MaxInt64 (unchanged)", got)
 	}
 }
 func TestStore_Rejects_Zero_Negative_Self_Unknown_Overdraft(t *testing.T) {
