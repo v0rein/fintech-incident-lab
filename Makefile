@@ -11,3 +11,11 @@ tools:
 
 doctor:
 	BIN=$(BIN) bash scripts/doctor.sh
+
+.PHONY: cluster cluster-down
+
+cluster:
+	bash scripts/cluster.sh up
+
+cluster-down:
+	bash scripts/cluster.sh down
