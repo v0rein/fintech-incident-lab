@@ -1,0 +1,7 @@
+# Image outside kind-registry:5000/*, so verify-signature skips it. Used only so
+# `kyverno apply` parses and compiles the policy offline (no registry needed).
+apiVersion: v1
+kind: Pod
+metadata: {name: parse-only, namespace: lab}
+spec:
+  containers: [{name: a, image: "docker.io/library/busybox:1.37"}]

@@ -1,0 +1,32 @@
+# Admission: only images signed by the lab cosign key may run from the lab registry, in namespace lab.
+# Offline trust root (static key, no Fulcio/Rekor); trade-offs in docs/spikes/03-kyverno-signature.md.
+# Pods only: Kyverno autogenerates the Deployment/StatefulSet/DaemonSet/Job/CronJob rules.
+# Scope: the namespace selector keeps this away from falco/monitoring (the chart does not exclude them).
+# Docker Hub images (postgres) do not match matchImageReferences and are never verified here.
+apiVersion: policies.kyverno.io/v1
+kind: ImageValidatingPolicy
+metadata: {name: verify-signature}
+spec:
+  validationActions: [Deny]
+  failurePolicy: Fail
+  evaluation: {background: {enabled: false}}
+  matchConstraints:
+    namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: lab}}
+    resourceRules:
+    - {apiGroups: [""], apiVersions: [v1], operations: [CREATE, UPDATE], resources: [pods]}
+  matchImageReferences:
+  - glob: "kind-registry:5000/*"
+  attestors:
+  - name: labkey # no hyphen: CEL parses attestors.lab-key as a subtraction
+    cosign:
+      key:
+        data: |
+          -----BEGIN PUBLIC KEY-----
+          MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEXKm0z/D4i9KgsqS04LXz3D1YuFM2
+          M2s1NnK0hFDbkkrxLBWCadLK/H/FJ+uwBhnnFO46x5NZzh25G0O99BUO8g==
+          -----END PUBLIC KEY-----
+      ctlog: {insecureIgnoreTlog: true, insecureIgnoreSCT: true} # signed offline, no transparency log entry
+  validations:
+  - expression: >-
+      images.containers.map(image, verifyImageSignatures(image, [attestors.labkey])).all(e, e > 0)
+    message: "image is not signed by the lab cosign key"

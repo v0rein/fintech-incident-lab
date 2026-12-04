@@ -6,3 +6,4 @@
 .keys/
 .impeccable/
 evidence/**/raw/
+.api-digest

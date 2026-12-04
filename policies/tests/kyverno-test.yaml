@@ -1,0 +1,10 @@
+apiVersion: cli.kyverno.io/v1alpha1
+kind: Test
+metadata: {name: pod-hardening}
+policies: [../pod-hardening.yaml]
+resources: [pods.yaml, ../../deploy/api.yaml, ../../deploy/postgres.yaml]
+results:
+- {policy: pod-hardening, isValidatingPolicy: true, resources: [privileged, root-explicit, root-default, no-limits, no-memory-limit, bad-init-container], kind: Pod, result: fail}
+- {policy: pod-hardening, isValidatingPolicy: true, resources: [ok-pod-level-nonroot], kind: Pod, result: pass}
+- {policy: pod-hardening, isValidatingPolicy: true, resources: [api, postgres], kind: Deployment, result: pass}
+- {policy: pod-hardening, isValidatingPolicy: true, resources: [bad-deploy], kind: Deployment, result: fail}

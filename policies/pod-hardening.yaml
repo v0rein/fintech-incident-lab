@@ -1,0 +1,31 @@
+# Admission: pods in namespace lab must not be privileged, must run as non-root, and must set cpu+memory limits.
+# Kind: ValidatingPolicy (policies.kyverno.io/v1); `kyverno test` v1.20.0 runs it offline (policies/tests/).
+# Scope: namespace lab only. The chart skips kube-system/kyverno but NOT falco or monitoring, and Falco is
+# privileged with host mounts by design, so a wider scope would stop it restarting.
+# Pods only: ReplicaSets are filtered by the chart, and Kyverno autogenerates the Deployment/StatefulSet/etc. rules.
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
+metadata: {name: pod-hardening}
+spec:
+  validationActions: [Deny]
+  failurePolicy: Fail
+  evaluation: {background: {enabled: false}}
+  matchConstraints:
+    namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: lab}}
+    resourceRules:
+    - {apiGroups: [""], apiVersions: [v1], operations: [CREATE, UPDATE], resources: [pods]}
+  variables:
+  - name: containers
+    expression: object.spec.containers + object.spec.?initContainers.orValue([])
+  validations:
+  - expression: variables.containers.all(c, !c.?securityContext.?privileged.orValue(false))
+    message: "privileged containers are not allowed in lab"
+  - expression: >-
+      variables.containers.all(c,
+        c.?securityContext.?runAsNonRoot.orValue(object.spec.?securityContext.?runAsNonRoot.orValue(false)) &&
+        c.?securityContext.?runAsUser.orValue(object.spec.?securityContext.?runAsUser.orValue(1)) != 0)
+    message: "containers must run as non-root (runAsNonRoot true, runAsUser not 0)"
+  - expression: >-
+      variables.containers.all(c,
+        'cpu' in c.?resources.?limits.orValue({}) && 'memory' in c.?resources.?limits.orValue({}))
+    message: "every container must set cpu and memory limits"

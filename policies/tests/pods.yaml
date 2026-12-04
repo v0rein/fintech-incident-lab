@@ -1,0 +1,82 @@
+# Negative fixtures for pod-hardening. Positive cases are the real manifests in deploy/.
+apiVersion: v1
+kind: Pod
+metadata: {name: privileged, namespace: lab}
+spec:
+  containers:
+  - name: a
+    image: kind-registry:5000/x:1
+    securityContext: {privileged: true, runAsNonRoot: true, runAsUser: 1000}
+    resources: {limits: {cpu: 100m, memory: 64Mi}}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: root-explicit, namespace: lab}
+spec:
+  containers:
+  - name: a
+    image: kind-registry:5000/x:1
+    securityContext: {runAsUser: 0}
+    resources: {limits: {cpu: 100m, memory: 64Mi}}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: root-default, namespace: lab}
+spec:
+  containers:
+  - name: a
+    image: kind-registry:5000/x:1
+    resources: {limits: {cpu: 100m, memory: 64Mi}}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: no-limits, namespace: lab}
+spec:
+  containers:
+  - name: a
+    image: kind-registry:5000/x:1
+    securityContext: {runAsNonRoot: true, runAsUser: 1000}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: no-memory-limit, namespace: lab}
+spec:
+  containers:
+  - name: a
+    image: kind-registry:5000/x:1
+    securityContext: {runAsNonRoot: true, runAsUser: 1000}
+    resources: {limits: {cpu: 100m}}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: bad-init-container, namespace: lab}
+spec:
+  initContainers:
+  - {name: i, image: kind-registry:5000/x:1, securityContext: {privileged: true}}
+  containers:
+  - name: a
+    image: kind-registry:5000/x:1
+    securityContext: {runAsNonRoot: true, runAsUser: 1000}
+    resources: {limits: {cpu: 100m, memory: 64Mi}}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: ok-pod-level-nonroot, namespace: lab}
+spec:
+  securityContext: {runAsNonRoot: true, runAsUser: 1000}
+  containers:
+  - name: a
+    image: kind-registry:5000/x:1
+    resources: {limits: {cpu: 100m, memory: 64Mi}}
+---
+# Autogen check: the same violation inside a Deployment template must fail too.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: bad-deploy, namespace: lab}
+spec:
+  selector: {matchLabels: {app: bad}}
+  template:
+    metadata: {labels: {app: bad}}
+    spec:
+      containers:
+      - {name: a, image: "kind-registry:5000/x:1", securityContext: {privileged: true}}

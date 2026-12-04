@@ -49,11 +49,13 @@ vet-unsafe:
 	$(GO_RUN) go vet -tags lab_unsafe ./...
 
 # v1 = deliberately vulnerable lab image, v2 = fixed, shell-less image.
+# --provenance=false --sbom=false: the default attestation embeds a timestamp, so every rebuild got a new
+# digest (and `make up` would re-sign and roll the Deployment each run). Without it the digest is stable.
 image-v1:
-	docker build --target runtime-unsafe -t $(REGISTRY)/api:v1 .
+	docker build --provenance=false --sbom=false --target runtime-unsafe -t $(REGISTRY)/api:v1 .
 
 image-v2:
-	docker build --target runtime -t $(REGISTRY)/api:v2 .
+	docker build --provenance=false --sbom=false --target runtime -t $(REGISTRY)/api:v2 .
 
 # Gate: v2 must have no shell and no trace of the unsafe /diag; v1 must have both.
 # Exits non-zero on any mismatch (becomes a CI gate in Task 8).
@@ -71,10 +73,19 @@ check-images: image-v1 image-v2
 
 # Deploy to kind. Idempotent: the DB password is reused from the in-cluster Secret, else .env, else generated
 # (hex = URL-safe, it goes into DATABASE_URL). .env is gitignored and kept in sync with the Secret.
+# Order: Kyverno + policies first, then build/push/SIGN the api image and deploy it BY DIGEST. A rebuild
+# that changes the digest would otherwise leave the tag pointing at an unsigned image and every new pod would be denied.
+# deploy/api.yaml keeps the tag; the digest is substituted at apply time and never committed.
 .PHONY: up down smoke
 
-up: cluster image-v1
-	docker push $(REGISTRY)/api:v1
+up: cluster image-v1 kyverno policies
+	set -e; \
+	out=$$(docker push $(REGISTRY)/api:v1); echo "$$out" | tail -n1; \
+	digest=$$(echo "$$out" | sed -n 's/.*digest: \(sha256:[0-9a-f]\{64\}\).*/\1/p' | tail -n1); \
+	[ -n "$$digest" ] || { echo "no digest in docker push output" >&2; exit 1; }; \
+	if cosign verify --key policies/cosign.pub --insecure-ignore-tlog=true $(REGISTRY)/api@$$digest >/dev/null 2>&1; then \
+	  echo "api@$$digest already signed"; else $(MAKE) --no-print-directory sign IMAGE=$(REGISTRY)/api@$$digest; fi; \
+	echo "$$digest" > .api-digest
 	kubectl create namespace lab --dry-run=client -o yaml | kubectl apply -f -
 	set -e; \
 	pw=$$(kubectl -n lab get secret db -o jsonpath='{.data.password}' 2>/dev/null | base64 -d || true); \
@@ -84,10 +95,40 @@ up: cluster image-v1
 	touch .env; { grep -v '^DB_PASSWORD=' .env || true; echo "DB_PASSWORD=$$pw"; } > .env.new; mv .env.new .env; chmod 600 .env
 	kubectl apply -f deploy/postgres.yaml
 	kubectl -n lab rollout status deploy/postgres --timeout=180s
-	kubectl apply -f deploy/api.yaml
+	set -e; digest=$$(cat .api-digest); \
+	sed "s#image: kind-registry:5000/api:[^ ]*#image: kind-registry:5000/api@$$digest#" deploy/api.yaml | kubectl apply -f -
 	kubectl -n lab rollout status deploy/api --timeout=180s
 
 down: cluster-down
 
 smoke:
 	bash scripts/smoke.sh
+
+# Admission policies. Chart version comes from tools.env (single source with kyverno/values.yaml).
+KYVERNO_CHART_VERSION := $(shell sed -n 's/^KYVERNO_CHART_VERSION=//p' tools.env)
+
+.PHONY: kyverno policies test-policies sign demo-admission
+
+kyverno:
+	helm repo add kyverno https://kyverno.github.io/kyverno/ --force-update >/dev/null
+	helm upgrade --install kyverno kyverno/kyverno --version $(KYVERNO_CHART_VERSION) -n kyverno --create-namespace \
+	  -f kyverno/values.yaml --wait --timeout 5m
+
+policies:
+	kubectl apply -f policies/verify-signature.yaml -f policies/pod-hardening.yaml
+
+# Offline: the hardening cases run in the kyverno CLI; the signature policy can only be parsed and its CEL
+# compiled (kyverno apply needs no registry for that). Signed/unsigned is proven live by `make demo-admission`.
+test-policies:
+	kyverno test policies/tests
+	kyverno apply policies/verify-signature.yaml --resource policies/tests/parse-only-pod.yaml >/dev/null
+
+# make sign IMAGE=localhost:5001/api@sha256:... (digest refs only). The password is read from a file, never printed.
+# --new-bundle-format=false: Kyverno 1.20 cannot read cosign 3's OCI-referrer bundle from the HTTP registry.
+sign:
+	@case "$(IMAGE)" in *@sha256:*) ;; *) echo "usage: make sign IMAGE=<repo>@sha256:<digest>" >&2; exit 2;; esac
+	@COSIGN_PASSWORD="$$(cat .keys/cosign.password)" cosign sign --yes --key .keys/cosign.key \
+	  --new-bundle-format=false --use-signing-config=false --tlog-upload=false $(IMAGE)
+
+demo-admission:
+	bash scripts/demo-admission.sh
