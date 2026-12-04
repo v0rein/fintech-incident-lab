@@ -25,17 +25,19 @@ fi
 
 if [ -e /sys/kernel/btf/vmlinux ]; then ok "/sys/kernel/btf/vmlinux exists"; else bad "/sys/kernel/btf/vmlinux missing (Falco modern_ebpf needs it)"; fi
 
-# tool <name> <expected-version-substring> <version command...>
+# tool <name> <expected-version> <version command...>
+# Exact token match: v0.33.0 must not pass for v0.33.0-rc1 or v0.33.01, and an empty pin must fail.
 tool() {
   name=$1; want=$2; shift 2
+  if [ -z "$want" ]; then bad "$name has no pinned version in tools.env"; return; fi
   if [ ! -x "$BIN/$name" ]; then bad "$name missing in $BIN (run make tools)"; return; fi
-  if "$@" 2>&1 | grep -qF -- "$want"; then ok "$name $want"; else bad "$name is not $want"; fi
+  if "$@" 2>&1 | grep -qE -- "(^|[^A-Za-z0-9._-])$(printf '%s' "$want" | sed 's/[.]/\\./g')([^A-Za-z0-9._-]|$)"; then ok "$name $want"; else bad "$name is not $want"; fi
 }
 tool kind    "$KIND_VERSION"    "$BIN/kind" version
 tool kubectl "$KUBECTL_VERSION" "$BIN/kubectl" version --client
 tool helm    "$HELM_VERSION"    "$BIN/helm" version --short
 tool cosign  "$COSIGN_VERSION"  "$BIN/cosign" version
-tool kyverno "${KYVERNO_VERSION#v}" "$BIN/kyverno" version
+tool kyverno "$KYVERNO_VERSION" "$BIN/kyverno" version
 
 [ "$fail" -eq 0 ] && echo "doctor ok" || echo "doctor FAILED"
 exit "$fail"
