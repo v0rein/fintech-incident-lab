@@ -136,3 +136,37 @@ sign:
 
 demo-admission:
 	bash scripts/demo-admission.sh
+
+# Runtime detection. Chart version from tools.env. The lab rules (falco/rules.yaml) ride along as customRules so
+# they are versioned in this repo. Telegram is added only when .env has BOTH TELEGRAM_TOKEN and TELEGRAM_CHAT_ID;
+# otherwise alerts stay in the Falcosidekick log (`make events`). A missing .env is not an error. The token goes
+# into a mode-600 temp values file, never onto a command line, never into a tracked file.
+FALCO_CHART_VERSION := $(shell sed -n 's/^FALCO_CHART_VERSION=//p' tools.env)
+
+.PHONY: falco lint-falco events
+
+falco: lint-falco
+	helm repo add falcosecurity https://falcosecurity.github.io/charts --force-update >/dev/null
+	set -e; tmp=$$(mktemp); trap 'rm -f $$tmp' EXIT; chmod 600 $$tmp; \
+	{ echo "customRules:"; echo "  lab-rules.yaml: |-"; sed 's/^/    /' falco/rules.yaml; } > $$tmp; \
+	tok=$$(sed -n 's/^TELEGRAM_TOKEN=//p' .env 2>/dev/null | tail -n1 | tr -d '\r'); \
+	chat=$$(sed -n 's/^TELEGRAM_CHAT_ID=//p' .env 2>/dev/null | tail -n1 | tr -d '\r'); \
+	if [ -n "$$tok" ] && [ -n "$$chat" ]; then \
+	  printf 'falcosidekick:\n  config:\n    telegram:\n      token: "%s"\n      chatid: "%s"\n      minimumpriority: warning\n' "$$tok" "$$chat" >> $$tmp; \
+	  echo "falco: Telegram output ON"; \
+	else echo "falco: Telegram output OFF (no TELEGRAM_TOKEN + TELEGRAM_CHAT_ID in .env), alerts go to logs only"; fi; \
+	helm upgrade --install falco falcosecurity/falco --version $(FALCO_CHART_VERSION) -n falco --create-namespace \
+	  -f falco/values.yaml -f $$tmp --wait --timeout 5m
+	kubectl -n falco rollout status ds/falco --timeout=180s
+
+# Offline: validates falco/rules.yaml with the pinned Falco image, after proving the linter itself rejects an
+# empty and a broken file.
+lint-falco:
+	bash scripts/lint-falco.sh --selftest
+	bash scripts/lint-falco.sh
+
+# Alerts as Falcosidekick received them (JSON payloads). make events SINCE=2m RULE='Lab API' FOLLOW=1
+SINCE ?= 10m
+RULE ?=
+events:
+	@kubectl -n falco logs deploy/falco-falcosidekick --since=$(SINCE) $(if $(FOLLOW),-f,) | grep --line-buffered "Falco's payload" | grep --line-buffered -F -- '$(RULE)'
