@@ -1,0 +1,10 @@
+# Draft from spike 02. Chart falcosecurity/falco 9.2.2 (Falco 0.45.2, falcosidekick 2.35.1).
+# Install: helm upgrade --install falco falcosecurity/falco --version 9.2.2 -n falco --create-namespace -f falco/values.yaml
+driver:
+  kind: modern_ebpf
+tty: true              # flush log lines immediately
+falcosidekick:
+  enabled: true
+  replicaCount: 1      # chart default is 2; one is enough on a 7.6 GiB VM
+  config:
+    debug: true        # sidekick prints each received event payload to its log
