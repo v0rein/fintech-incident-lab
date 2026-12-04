@@ -55,7 +55,10 @@ func (p *Postgres) CreateAccount(ctx context.Context, owner string, opening int6
 func (p *Postgres) Ping(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, pingTimeout)
 	defer cancel()
-	return p.pool.Ping(ctx)
+	// Reachable is not enough: a recreated database has no schema and every query fails.
+	// The probe touches the table the API serves from.
+	_, err := p.pool.Exec(ctx, `SELECT 1 FROM accounts LIMIT 1`)
+	return err
 }
 
 // Transfer runs in one transaction. Both rows are locked with FOR UPDATE in id

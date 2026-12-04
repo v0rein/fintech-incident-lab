@@ -35,7 +35,7 @@ type Store interface {
 	// Transfer moves amount between two accounts atomically, or changes nothing.
 	Transfer(ctx context.Context, from, to string, amount int64) error
 	Balance(ctx context.Context, id string) (int64, error)
-	// Ping reports whether the backing store is reachable (readiness).
+	// Ping reports whether the store can serve (readiness): reachable and, for Postgres, schema present.
 	Ping(ctx context.Context) error
 }
 

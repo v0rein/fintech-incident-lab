@@ -1,0 +1,72 @@
+# Lab Postgres. Data is an emptyDir on purpose: it does not need to survive `make down` (or a pod restart).
+# Hardening mirrors secure-batch-pipeline/docker-compose.yml: run as the image's own postgres user (uid 70)
+# from the start, so the entrypoint never chowns or drops privileges and no capability is needed.
+apiVersion: v1
+kind: Service
+metadata: {name: postgres, namespace: lab}
+spec:
+  selector: {app: postgres}
+  ports: [{name: pg, port: 5432, targetPort: 5432}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: postgres, namespace: lab, labels: {app: postgres}}
+spec:
+  replicas: 1
+  strategy: {type: Recreate} # one emptyDir, one writer
+  selector: {matchLabels: {app: postgres}}
+  template:
+    metadata: {labels: {app: postgres}}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 70
+        runAsGroup: 70
+        fsGroup: 70 # makes the emptyDir writable by uid 70
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: postgres
+          # Same digest as PG_IMAGE in the Makefile (make test-int). Keep in sync.
+          image: postgres:16.16-alpine3.24@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
+          args: ["-c", "shared_buffers=64MB", "-c", "max_connections=50"]
+          ports: [{name: pg, containerPort: 5432}]
+          env:
+            - {name: POSTGRES_USER, value: lab}
+            - {name: POSTGRES_DB, value: lab}
+            - {name: PGDATA, value: /var/lib/postgresql/data/pgdata} # subdir: initdb wants to own its directory
+            - name: POSTGRES_PASSWORD
+              valueFrom: {secretKeyRef: {name: db, key: password}}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 70
+            runAsGroup: 70
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+            seccompProfile: {type: RuntimeDefault}
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {cpu: 500m, memory: 256Mi}
+          readinessProbe:
+            # -h 127.0.0.1 on purpose: during init the entrypoint runs a
+            # socket-only temporary server, so a socket probe can report Ready
+            # before TCP is listening and the API then crash-loops.
+            exec: {command: ["pg_isready", "-h", "127.0.0.1", "-U", "lab", "-d", "lab"]}
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 6
+          livenessProbe:
+            exec: {command: ["pg_isready", "-h", "127.0.0.1", "-U", "lab", "-d", "lab"]}
+            initialDelaySeconds: 30
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 6
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/postgresql/data}
+            - {name: run, mountPath: /var/run/postgresql}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - {name: data, emptyDir: {sizeLimit: 512Mi}}
+        - {name: run, emptyDir: {medium: Memory, sizeLimit: 4Mi}}
+        - {name: tmp, emptyDir: {sizeLimit: 64Mi}}

@@ -124,3 +124,20 @@ func TestPostgres_Unreachable_Fails_Fast(t *testing.T) {
 		t.Fatalf("took %v, want <= startupTimeout", d)
 	}
 }
+
+// Readiness must mean "can serve": a database that is up but has lost its schema
+// (pod recreated on an emptyDir) must fail Ping, not just accept a connection.
+func TestPostgres_Ping_Fails_When_Schema_Missing(t *testing.T) {
+	ctx := context.Background()
+	p := newTestPostgres(t)
+	if err := p.Ping(ctx); err != nil {
+		t.Fatalf("Ping with schema present: %v", err)
+	}
+	if _, err := p.pool.Exec(ctx, `ALTER TABLE accounts RENAME TO accounts_hidden`); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = p.pool.Exec(context.Background(), `ALTER TABLE accounts_hidden RENAME TO accounts`) })
+	if err := p.Ping(ctx); err == nil {
+		t.Fatal("Ping succeeded with the accounts table missing")
+	}
+}

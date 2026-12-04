@@ -68,3 +68,26 @@ check-images: image-v1 image-v2
 	if [ "$$n1" -ge 1 ]; then echo "ok   v1 binary contains the unsafe command string"; else echo "FAIL v1 binary lacks it"; fail=1; fi; \
 	if [ "$$n2" -eq 0 ]; then echo "ok   v2 binary does not contain it"; else echo "FAIL v2 binary contains it"; fail=1; fi; \
 	exit $$fail
+
+# Deploy to kind. Idempotent: the DB password is reused from the in-cluster Secret, else .env, else generated
+# (hex = URL-safe, it goes into DATABASE_URL). .env is gitignored and kept in sync with the Secret.
+.PHONY: up down smoke
+
+up: cluster image-v1
+	docker push $(REGISTRY)/api:v1
+	kubectl create namespace lab --dry-run=client -o yaml | kubectl apply -f -
+	set -e; \
+	pw=$$(kubectl -n lab get secret db -o jsonpath='{.data.password}' 2>/dev/null | base64 -d || true); \
+	[ -n "$$pw" ] || pw=$$(sed -n 's/^DB_PASSWORD=//p' .env 2>/dev/null | tail -n1); \
+	[ -n "$$pw" ] || pw=$$(openssl rand -hex 16); \
+	printf %s "$$pw" | kubectl -n lab create secret generic db --from-file=password=/dev/stdin --dry-run=client -o yaml | kubectl apply -f -; \
+	touch .env; { grep -v '^DB_PASSWORD=' .env || true; echo "DB_PASSWORD=$$pw"; } > .env.new; mv .env.new .env; chmod 600 .env
+	kubectl apply -f deploy/postgres.yaml
+	kubectl -n lab rollout status deploy/postgres --timeout=180s
+	kubectl apply -f deploy/api.yaml
+	kubectl -n lab rollout status deploy/api --timeout=180s
+
+down: cluster-down
+
+smoke:
+	bash scripts/smoke.sh

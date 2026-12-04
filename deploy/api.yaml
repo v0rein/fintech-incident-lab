@@ -1,0 +1,61 @@
+# Transfer API. v1 is the deliberately vulnerable lab image (see Dockerfile); Task 12 swaps in v2.
+# DATABASE_URL is required: with a wrong value the API exits at startup (CrashLoopBackOff) rather than serving.
+apiVersion: v1
+kind: Service
+metadata: {name: api, namespace: lab}
+spec:
+  selector: {app: api}
+  ports: [{name: http, port: 8080, targetPort: 8080}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: api, namespace: lab, labels: {app: api}}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: api}}
+  template:
+    metadata: {labels: {app: api}}
+    spec:
+      automountServiceAccountToken: false
+      # preStop 5s + 10s drain in the API + margin.
+      terminationGracePeriodSeconds: 20
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: api
+          image: kind-registry:5000/api:v1
+          imagePullPolicy: Always # tag is mutable in the lab; the registry is local
+          ports: [{name: http, containerPort: 8080}]
+          env:
+            - {name: ADDR, value: ":8080"}
+            - name: DB_PASSWORD # must precede DATABASE_URL for $(...) expansion
+              valueFrom: {secretKeyRef: {name: db, key: password}}
+            - {name: DATABASE_URL, value: "postgres://lab:$(DB_PASSWORD)@postgres:5432/lab?sslmode=disable"}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+            seccompProfile: {type: RuntimeDefault}
+          resources:
+            requests: {cpu: 50m, memory: 32Mi}
+            limits: {cpu: 250m, memory: 128Mi}
+          # Liveness = process only. Readiness pings the DB (2s timeout, shared pool), so the probe
+          # timeout must exceed it or a busy pool makes the pod flap and distorts MTTR.
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 10
+            timeoutSeconds: 2
+            failureThreshold: 3
+          readinessProbe:
+            httpGet: {path: /readyz, port: http}
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 3
+          lifecycle:
+            preStop: {sleep: {seconds: 5}} # native action: v2 is distroless, there is no `sleep` binary
