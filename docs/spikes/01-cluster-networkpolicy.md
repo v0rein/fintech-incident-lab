@@ -134,7 +134,7 @@ Reproduce order for the main test: `make cluster`; push busybox (above); apply n
 ## Surprising
 
 - Default-deny egress also blocks DNS (port 53 to CoreDNS). Later policies that need name resolution must allow it explicitly. Not exercised here: probes used pod IPs.
-- `1.1.1.1:80` timed out even before any policy, so outbound internet from pods is not available through this Docker Desktop setup (or that address is filtered). Do not use it as a deny proof; the in-cluster destinations above are the evidence.
+- **Corrected 2026-12-04 (spike 02):** during this spike, `1.1.1.1:80` timed out even before any policy, and the first reading was "no outbound internet from pods". A re-check on a fresh cluster from a plain busybox pod with no NetworkPolicy found `1.1.1.1:80`, `ghcr.io:443` and `github.com:443` all reachable, and Falco's `falcoctl` pulled from ghcr.io. Pods do have outbound internet; the earlier timeout was transient or specific to that moment, not a property of the setup. In-cluster destinations are still the cleaner deny proof.
 - `make cluster-down` also removes the registry, so pushed images are lost. Re-push after recreating.
 - `docker push` of the `busybox` image printed "Not all multiplatform-content is present"; the pushed single-platform digest differs from the upstream index digest (`sha256:66a6306d...`). Pin by the digest of what is in the local registry, not the upstream one.
 - kind 0.33 default image pin is `kindest/node:v1.37.0@sha256:a1ed56cf...`; `deploy/kind.yaml` pins it by digest.
