@@ -4,7 +4,7 @@ metadata: {name: pod-hardening}
 policies: [../pod-hardening.yaml]
 resources: [pods.yaml, ../../deploy/api.yaml, ../../deploy/postgres.yaml]
 results:
-- {policy: pod-hardening, isValidatingPolicy: true, resources: [privileged, root-explicit, root-default, no-limits, no-memory-limit, bad-init-container], kind: Pod, result: fail}
-- {policy: pod-hardening, isValidatingPolicy: true, resources: [ok-pod-level-nonroot], kind: Pod, result: pass}
-- {policy: pod-hardening, isValidatingPolicy: true, resources: [api, postgres], kind: Deployment, result: pass}
-- {policy: pod-hardening, isValidatingPolicy: true, resources: [bad-deploy], kind: Deployment, result: fail}
+- {policy: pod-hardening, isValidatingPolicy: true, kind: Pod, result: pass, resources: [good, good-pod-level-nonroot, good-seccomp-localhost, good-emptydir]}
+- {policy: pod-hardening, isValidatingPolicy: true, kind: Pod, result: fail, resources: [bad-privileged, bad-priv-escalation, bad-priv-escalation-unset, bad-cap-add, bad-cap-no-drop-all, bad-writable-rootfs, bad-root-explicit, bad-root-default, bad-nonroot-false-overrides-pod, bad-seccomp-unconfined, bad-seccomp-unset, bad-no-limits, bad-no-memory-limit, bad-no-cpu-limit, bad-zero-cpu, bad-zero-cpu-m, bad-zero-memory, bad-host-pid, bad-host-ipc, bad-host-network, bad-hostpath, bad-second-container, bad-init-no-limits, bad-init-privileged, bad-ephemeral-privileged]}
+- {policy: pod-hardening, isValidatingPolicy: true, kind: Deployment, result: pass, resources: [api, postgres]}
+- {policy: pod-hardening, isValidatingPolicy: true, kind: Deployment, result: fail, resources: [bad-deploy]}

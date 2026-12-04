@@ -1,4 +1,10 @@
-# Admission: pods in namespace lab must not be privileged, must run as non-root, and must set cpu+memory limits.
+# Admission: pods in namespace lab must meet the baseline below, for containers, initContainers AND
+# ephemeralContainers (kubectl debug is matched through pods/ephemeralcontainers).
+# Enforced: not privileged; allowPrivilegeEscalation false; no capabilities.add; capabilities.drop has ALL;
+#   readOnlyRootFilesystem true; non-root (runAsNonRoot true, runAsUser not 0, container overrides pod);
+#   seccomp RuntimeDefault or Localhost; cpu AND memory limits present and > 0;
+#   hostPID/hostIPC/hostNetwork false; no hostPath volumes.
+# Not enforced (see docs/decisions.md): hostPort, sysctls, SELinux/AppArmor, non-hostPath volume types, service accounts.
 # Kind: ValidatingPolicy (policies.kyverno.io/v1); `kyverno test` v1.20.0 runs it offline (policies/tests/).
 # Scope: namespace lab only. The chart skips kube-system/kyverno but NOT falco or monitoring, and Falco is
 # privileged with host mounts by design, so a wider scope would stop it restarting.
@@ -13,13 +19,22 @@ spec:
   matchConstraints:
     namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: lab}}
     resourceRules:
-    - {apiGroups: [""], apiVersions: [v1], operations: [CREATE, UPDATE], resources: [pods]}
+    - {apiGroups: [""], apiVersions: [v1], operations: [CREATE, UPDATE], resources: [pods, pods/ephemeralcontainers]}
   variables:
   - name: containers
-    expression: object.spec.containers + object.spec.?initContainers.orValue([])
+    expression: >-
+      object.spec.containers + object.spec.?initContainers.orValue([]) + object.spec.?ephemeralContainers.orValue([])
   validations:
   - expression: variables.containers.all(c, !c.?securityContext.?privileged.orValue(false))
     message: "privileged containers are not allowed in lab"
+  - expression: variables.containers.all(c, !c.?securityContext.?allowPrivilegeEscalation.orValue(true))
+    message: "allowPrivilegeEscalation must be false"
+  - expression: variables.containers.all(c, size(c.?securityContext.?capabilities.?add.orValue([])) == 0)
+    message: "adding Linux capabilities is not allowed"
+  - expression: variables.containers.all(c, 'ALL' in c.?securityContext.?capabilities.?drop.orValue([]))
+    message: "containers must drop ALL capabilities"
+  - expression: variables.containers.all(c, c.?securityContext.?readOnlyRootFilesystem.orValue(false))
+    message: "readOnlyRootFilesystem must be true"
   - expression: >-
       variables.containers.all(c,
         c.?securityContext.?runAsNonRoot.orValue(object.spec.?securityContext.?runAsNonRoot.orValue(false)) &&
@@ -27,5 +42,17 @@ spec:
     message: "containers must run as non-root (runAsNonRoot true, runAsUser not 0)"
   - expression: >-
       variables.containers.all(c,
-        'cpu' in c.?resources.?limits.orValue({}) && 'memory' in c.?resources.?limits.orValue({}))
-    message: "every container must set cpu and memory limits"
+        c.?securityContext.?seccompProfile.?type.orValue(object.spec.?securityContext.?seccompProfile.?type.orValue('Unconfined'))
+          in ['RuntimeDefault', 'Localhost'])
+    message: "seccompProfile must be RuntimeDefault or Localhost"
+  - expression: >-
+      variables.containers.all(c,
+        'cpu' in c.?resources.?limits.orValue({}) && 'memory' in c.?resources.?limits.orValue({}) &&
+        quantity(c.resources.limits['cpu']).isGreaterThan(quantity('0')) &&
+        quantity(c.resources.limits['memory']).isGreaterThan(quantity('0')))
+    message: "every container must set non-zero cpu and memory limits"
+  - expression: >-
+      !object.spec.?hostPID.orValue(false) && !object.spec.?hostIPC.orValue(false) && !object.spec.?hostNetwork.orValue(false)
+    message: "hostPID, hostIPC and hostNetwork are not allowed"
+  - expression: '!object.spec.?volumes.orValue([]).exists(v, has(v.hostPath))'
+    message: "hostPath volumes are not allowed"

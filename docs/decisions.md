@@ -2,8 +2,41 @@
 
 ## Task 7: admission policies
 
-- **Kinds.** Signature: `ImageValidatingPolicy`. Hardening: `ValidatingPolicy` (both `policies.kyverno.io/v1`, not the deprecated `ClusterPolicy`). Pinned `kyverno` CLI v1.20.0 runs `ValidatingPolicy` offline with `kyverno test` (test file needs `isValidatingPolicy: true` on each result). It cannot test signature verification (needs a registry), but `kyverno apply policies/verify-signature.yaml --resource ...` parses the YAML and compiles the CEL offline; a CEL syntax error exits 1. Malformed YAML (not a mapping) is silently skipped with exit 0, so the CI step is a syntax check, not a schema check.
-- **Scope.** Both policies match only `namespace=lab` (`namespaceSelector` on `kubernetes.io/metadata.name`). Falco (privileged, host mounts) and `monitoring` are therefore never touched. Pods only; Kyverno autogenerates the Deployment/StatefulSet/DaemonSet/Job/CronJob rules (verified: unsigned and privileged Deployments are denied at create time).
-- **Postgres** uses a docker.io image: not matched by `matchImageReferences: kind-registry:5000/*`, so not verified; the hardening policy still applies and admits it (it runs as uid 70, non-root, with limits).
-- **Deploy by digest.** `make up` builds, pushes, signs the pushed digest if `cosign verify` does not already pass, then applies `deploy/api.yaml` through `sed` with the digest substituted (`image: kind-registry:5000/api@sha256:...`). The committed manifest keeps the tag. Builds use `--provenance=false --sbom=false`: the default attestation embeds a timestamp, so every rebuild had a new digest and `make up` re-signed and rolled the Deployment each time.
-- **Task 10 test client.** The in-cluster client that tests NetworkPolicy ingress must NOT run in `lab`: an unsigned busybox as root would be denied twice. It runs in a separate namespace `lab-client`, outside both policies. That is also the more realistic test, since it crosses a namespace boundary, and the NetworkPolicy must then allow ingress to the API from that namespace (or the test proves it is blocked). Do not weaken the policies or add exceptions for it.
+Both policies match only `namespace=lab` (`namespaceSelector` on `kubernetes.io/metadata.name`) and `CREATE`/`UPDATE` of `pods` and `pods/ephemeralcontainers`. Kyverno autogenerates the Deployment/StatefulSet/DaemonSet/Job/CronJob rules, so workloads are covered too (verified: bad Deployments are denied at create time). Falco (privileged, host mounts) and `monitoring` are never touched. `failurePolicy: Fail` on both.
+
+### Kinds and offline testing
+- Signature: `ImageValidatingPolicy`. Hardening: `ValidatingPolicy` (both `policies.kyverno.io/v1`, not the deprecated `ClusterPolicy`).
+- Pinned `kyverno` CLI v1.20.0 runs `ValidatingPolicy` offline with `kyverno test` (each result needs `isValidatingPolicy: true`). It cannot test signature verification (needs a registry), but `kyverno apply policies/verify-signature.yaml --resource ...` parses the YAML and compiles the CEL offline (a CEL syntax error exits 1). Malformed YAML with a non-mapping spec is skipped with exit 0, so the CI step is a CEL check, not a schema check.
+- `make test-policies` = `kyverno test` (37 results) + `scripts/check-reasons.sh` (each `bad-*` fixture must fail with exactly the one message in `policies/tests/reasons.txt`, no other) + the offline parse of the signature policy.
+
+### What `verify-signature` enforces (deny by default)
+Every image of every pod in `lab` (containers, initContainers, ephemeralContainers) must be either:
+- under `kind-registry:5000/` or `localhost:5001/` (the same registry under its two names; both are pullable on the node) AND signed by the lab key (`labkey`), or
+- on the allowlist: today only the postgres digest used by `deploy/postgres.yaml` (`...@sha256:f2f98726...`).
+
+Anything else (docker.io, another registry, a tag-only postgres) is denied with "image is not allowed in lab". Adding an image means editing the policy; there is no wildcard. `validationConfigurations.required: false` is needed because the allowlisted postgres image matches `*` but is never signed; the allowlist expression is what denies everything else. The `localhost:5001` alias is verified, not skipped: Kyverno runs in the cluster and cannot reach the host's `localhost:5001`, so it fails closed (denied with an error naming `localhost:5001`) rather than admitting; this is asserted in `make demo-admission`.
+
+Out of scope: the signature proves "someone holding the lab key signed this digest", nothing about what is inside it (see the offline trade-offs in `docs/spikes/03-kyverno-signature.md`). The postgres digest is trusted by pin, not by signature.
+
+### What `pod-hardening` enforces
+For containers, initContainers and ephemeralContainers (`kubectl debug` is matched through `pods/ephemeralcontainers`; verified denied for a `sysadmin` profile and for a docker.io image):
+- not `privileged`; `allowPrivilegeEscalation` explicitly `false` (unset is denied);
+- no `capabilities.add`; `capabilities.drop` contains `ALL`;
+- `readOnlyRootFilesystem: true`;
+- non-root: `runAsNonRoot` true and `runAsUser` not 0 (container value overrides pod value; unset is denied);
+- seccomp `RuntimeDefault` or `Localhost` (unset or `Unconfined` is denied);
+- cpu AND memory limits present and greater than zero (`"0"`, `0m`, `0Mi` are denied; parsed as quantities);
+- `hostPID`, `hostIPC`, `hostNetwork` false or unset; no `hostPath` volume.
+
+Explicitly NOT enforced: `hostPort`, sysctls, SELinux/AppArmor options, volume types other than `hostPath` (for example `nfs`, `csi`), `procMount`, service-account choice, image pull policy, resource *requests*, network egress (that is NetworkPolicy, Task 10). This is a baseline for the lab's threat story ("attacker launches their own pod"), not a full Pod Security Standard.
+
+Proof 2 of the review (SYS_ADMIN, hostPID, hostNetwork, hostPath `/`, zero limits, allowPrivilegeEscalation) and proof 1 (docker.io image) are all denied now; `make demo-admission` asserts the deny reason of each.
+
+### Postgres
+It is the only allowlisted image. The hardening policy still applies to it and it passes (non-root uid 70, read-only rootfs, drop ALL, seccomp, limits, emptyDir mounts only).
+
+### Deploy by digest
+`make up` builds, pushes, signs the pushed digest if `cosign verify` does not already pass, then applies `deploy/api.yaml` through `sed` with the digest substituted (`image: kind-registry:5000/api@sha256:...`), and fails if the rendered manifest has no `@sha256:`. The committed manifest keeps the tag. Builds use `--provenance=false --sbom=false`: the default attestation embeds a timestamp, so every rebuild had a new digest and `make up` re-signed and rolled the Deployment each time.
+
+### Task 10 test client
+The in-cluster client that tests NetworkPolicy ingress must NOT run in `lab`: an unsigned image as root would be denied twice. It runs in a separate namespace `lab-client`, outside both policies. That is also the more realistic test (it crosses a namespace boundary), and the NetworkPolicy must then allow ingress to the API from that namespace (or the test proves it is blocked). Do not weaken the policies or add exceptions for it.

@@ -95,8 +95,10 @@ up: cluster image-v1 kyverno policies
 	touch .env; { grep -v '^DB_PASSWORD=' .env || true; echo "DB_PASSWORD=$$pw"; } > .env.new; mv .env.new .env; chmod 600 .env
 	kubectl apply -f deploy/postgres.yaml
 	kubectl -n lab rollout status deploy/postgres --timeout=180s
-	set -e; digest=$$(cat .api-digest); \
-	sed "s#image: kind-registry:5000/api:[^ ]*#image: kind-registry:5000/api@$$digest#" deploy/api.yaml | kubectl apply -f -
+	set -e; digest=$$(cat .api-digest); tmp=$$(mktemp); trap 'rm -f $$tmp' EXIT; \
+	sed "s#image: kind-registry:5000/api:[^ ]*#image: kind-registry:5000/api@$$digest#" deploy/api.yaml > $$tmp; \
+	grep -q 'image: kind-registry:5000/api@sha256:' $$tmp || { echo "rendered api manifest has no digest image; refusing to apply a tag" >&2; exit 1; }; \
+	kubectl apply -f $$tmp
 	kubectl -n lab rollout status deploy/api --timeout=180s
 
 down: cluster-down
@@ -121,10 +123,12 @@ policies:
 # compiled (kyverno apply needs no registry for that). Signed/unsigned is proven live by `make demo-admission`.
 test-policies:
 	kyverno test policies/tests
+	bash scripts/check-reasons.sh
 	kyverno apply policies/verify-signature.yaml --resource policies/tests/parse-only-pod.yaml >/dev/null
 
 # make sign IMAGE=localhost:5001/api@sha256:... (digest refs only). The password is read from a file, never printed.
 # --new-bundle-format=false: Kyverno 1.20 cannot read cosign 3's OCI-referrer bundle from the HTTP registry.
+# These deprecated flags (--new-bundle-format=false, --use-signing-config=false) work with the cosign pin COSIGN_VERSION=v3.1.6 in tools.env; re-check them when it is bumped.
 sign:
 	@case "$(IMAGE)" in *@sha256:*) ;; *) echo "usage: make sign IMAGE=<repo>@sha256:<digest>" >&2; exit 2;; esac
 	@COSIGN_PASSWORD="$$(cat .keys/cosign.password)" cosign sign --yes --key .keys/cosign.key \

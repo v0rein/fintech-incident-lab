@@ -1,7 +1,7 @@
-# Image outside kind-registry:5000/*, so verify-signature skips it. Used only so
-# `kyverno apply` parses and compiles the policy offline (no registry needed).
+# Allowlisted digest image: passes the allowlist rule and has nothing to verify, so `kyverno apply`
+# parses and compiles verify-signature.yaml offline without needing a registry.
 apiVersion: v1
 kind: Pod
 metadata: {name: parse-only, namespace: lab}
 spec:
-  containers: [{name: a, image: "docker.io/library/busybox:1.37"}]
+  containers: [{name: a, image: "postgres:16.16-alpine3.24@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d"}]

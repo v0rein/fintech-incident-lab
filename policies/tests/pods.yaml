@@ -1,72 +1,321 @@
-# Negative fixtures for pod-hardening. Positive cases are the real manifests in deploy/.
+# Fixtures for pod-hardening. Each bad-* pod is exactly ONE field off the good pod, so a failure has one cause.
+# Positive cases beyond good-*: the real manifests deploy/api.yaml and deploy/postgres.yaml.
+---
 apiVersion: v1
 kind: Pod
-metadata: {name: privileged, namespace: lab}
+metadata: {name: good, namespace: lab}
 spec:
   containers:
   - name: a
     image: kind-registry:5000/x:1
-    securityContext: {privileged: true, runAsNonRoot: true, runAsUser: 1000}
+    securityContext: {runAsNonRoot: true, runAsUser: 1000, allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}, seccompProfile: {type: RuntimeDefault}}
     resources: {limits: {cpu: 100m, memory: 64Mi}}
 ---
 apiVersion: v1
 kind: Pod
-metadata: {name: root-explicit, namespace: lab}
+metadata: {name: good-pod-level-nonroot, namespace: lab}
 spec:
+  securityContext: {runAsNonRoot: true, runAsUser: 1000, seccompProfile: {type: RuntimeDefault}}
   containers:
   - name: a
     image: kind-registry:5000/x:1
-    securityContext: {runAsUser: 0}
+    securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
     resources: {limits: {cpu: 100m, memory: 64Mi}}
 ---
 apiVersion: v1
 kind: Pod
-metadata: {name: root-default, namespace: lab}
+metadata: {name: good-seccomp-localhost, namespace: lab}
 spec:
   containers:
   - name: a
     image: kind-registry:5000/x:1
+    securityContext: {runAsNonRoot: true, runAsUser: 1000, allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}, seccompProfile: {type: Localhost}}
     resources: {limits: {cpu: 100m, memory: 64Mi}}
 ---
 apiVersion: v1
 kind: Pod
-metadata: {name: no-limits, namespace: lab}
+metadata: {name: bad-privileged, namespace: lab}
 spec:
   containers:
   - name: a
     image: kind-registry:5000/x:1
-    securityContext: {runAsNonRoot: true, runAsUser: 1000}
+    securityContext: {runAsNonRoot: true, runAsUser: 1000, allowPrivilegeEscalation: false, privileged: true, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}, seccompProfile: {type: RuntimeDefault}}
+    resources: {limits: {cpu: 100m, memory: 64Mi}}
 ---
 apiVersion: v1
 kind: Pod
-metadata: {name: no-memory-limit, namespace: lab}
+metadata: {name: bad-priv-escalation, namespace: lab}
 spec:
   containers:
   - name: a
     image: kind-registry:5000/x:1
-    securityContext: {runAsNonRoot: true, runAsUser: 1000}
+    securityContext: {runAsNonRoot: true, runAsUser: 1000, allowPrivilegeEscalation: true, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}, seccompProfile: {type: RuntimeDefault}}
+    resources: {limits: {cpu: 100m, memory: 64Mi}}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: bad-priv-escalation-unset, namespace: lab}
+spec:
+  containers:
+  - name: a
+    image: kind-registry:5000/x:1
+    securityContext: {runAsNonRoot: true, runAsUser: 1000, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}, seccompProfile: {type: RuntimeDefault}}
+    resources: {limits: {cpu: 100m, memory: 64Mi}}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: bad-cap-add, namespace: lab}
+spec:
+  containers:
+  - name: a
+    image: kind-registry:5000/x:1
+    securityContext: {runAsNonRoot: true, runAsUser: 1000, allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL], add: [SYS_ADMIN]}, seccompProfile: {type: RuntimeDefault}}
+    resources: {limits: {cpu: 100m, memory: 64Mi}}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: bad-cap-no-drop-all, namespace: lab}
+spec:
+  containers:
+  - name: a
+    image: kind-registry:5000/x:1
+    securityContext: {runAsNonRoot: true, runAsUser: 1000, allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, seccompProfile: {type: RuntimeDefault}}
+    resources: {limits: {cpu: 100m, memory: 64Mi}}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: bad-writable-rootfs, namespace: lab}
+spec:
+  containers:
+  - name: a
+    image: kind-registry:5000/x:1
+    securityContext: {runAsNonRoot: true, runAsUser: 1000, allowPrivilegeEscalation: false, readOnlyRootFilesystem: false, capabilities: {drop: [ALL]}, seccompProfile: {type: RuntimeDefault}}
+    resources: {limits: {cpu: 100m, memory: 64Mi}}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: bad-root-explicit, namespace: lab}
+spec:
+  containers:
+  - name: a
+    image: kind-registry:5000/x:1
+    securityContext: {runAsNonRoot: true, runAsUser: 0, allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}, seccompProfile: {type: RuntimeDefault}}
+    resources: {limits: {cpu: 100m, memory: 64Mi}}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: bad-root-default, namespace: lab}
+spec:
+  containers:
+  - name: a
+    image: kind-registry:5000/x:1
+    securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}, seccompProfile: {type: RuntimeDefault}}
+    resources: {limits: {cpu: 100m, memory: 64Mi}}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: bad-nonroot-false-overrides-pod, namespace: lab}
+spec:
+  securityContext: {runAsNonRoot: true}
+  containers:
+  - name: a
+    image: kind-registry:5000/x:1
+    securityContext: {runAsNonRoot: false, runAsUser: 1000, allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}, seccompProfile: {type: RuntimeDefault}}
+    resources: {limits: {cpu: 100m, memory: 64Mi}}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: bad-seccomp-unconfined, namespace: lab}
+spec:
+  containers:
+  - name: a
+    image: kind-registry:5000/x:1
+    securityContext: {runAsNonRoot: true, runAsUser: 1000, allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}, seccompProfile: {type: Unconfined}}
+    resources: {limits: {cpu: 100m, memory: 64Mi}}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: bad-seccomp-unset, namespace: lab}
+spec:
+  containers:
+  - name: a
+    image: kind-registry:5000/x:1
+    securityContext: {runAsNonRoot: true, runAsUser: 1000, allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+    resources: {limits: {cpu: 100m, memory: 64Mi}}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: bad-no-limits, namespace: lab}
+spec:
+  containers:
+  - name: a
+    image: kind-registry:5000/x:1
+    securityContext: {runAsNonRoot: true, runAsUser: 1000, allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}, seccompProfile: {type: RuntimeDefault}}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: bad-no-memory-limit, namespace: lab}
+spec:
+  containers:
+  - name: a
+    image: kind-registry:5000/x:1
+    securityContext: {runAsNonRoot: true, runAsUser: 1000, allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}, seccompProfile: {type: RuntimeDefault}}
     resources: {limits: {cpu: 100m}}
 ---
 apiVersion: v1
 kind: Pod
-metadata: {name: bad-init-container, namespace: lab}
+metadata: {name: bad-no-cpu-limit, namespace: lab}
 spec:
-  initContainers:
-  - {name: i, image: kind-registry:5000/x:1, securityContext: {privileged: true}}
   containers:
   - name: a
     image: kind-registry:5000/x:1
-    securityContext: {runAsNonRoot: true, runAsUser: 1000}
+    securityContext: {runAsNonRoot: true, runAsUser: 1000, allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}, seccompProfile: {type: RuntimeDefault}}
+    resources: {limits: {memory: 64Mi}}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: bad-zero-cpu, namespace: lab}
+spec:
+  containers:
+  - name: a
+    image: kind-registry:5000/x:1
+    securityContext: {runAsNonRoot: true, runAsUser: 1000, allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}, seccompProfile: {type: RuntimeDefault}}
+    resources: {limits: {cpu: "0", memory: 64Mi}}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: bad-zero-cpu-m, namespace: lab}
+spec:
+  containers:
+  - name: a
+    image: kind-registry:5000/x:1
+    securityContext: {runAsNonRoot: true, runAsUser: 1000, allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}, seccompProfile: {type: RuntimeDefault}}
+    resources: {limits: {cpu: 0m, memory: 64Mi}}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: bad-zero-memory, namespace: lab}
+spec:
+  containers:
+  - name: a
+    image: kind-registry:5000/x:1
+    securityContext: {runAsNonRoot: true, runAsUser: 1000, allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}, seccompProfile: {type: RuntimeDefault}}
+    resources: {limits: {cpu: 100m, memory: 0Mi}}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: bad-host-pid, namespace: lab}
+spec:
+  hostPID: true
+  containers:
+  - name: a
+    image: kind-registry:5000/x:1
+    securityContext: {runAsNonRoot: true, runAsUser: 1000, allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}, seccompProfile: {type: RuntimeDefault}}
     resources: {limits: {cpu: 100m, memory: 64Mi}}
 ---
 apiVersion: v1
 kind: Pod
-metadata: {name: ok-pod-level-nonroot, namespace: lab}
+metadata: {name: bad-host-ipc, namespace: lab}
 spec:
-  securityContext: {runAsNonRoot: true, runAsUser: 1000}
+  hostIPC: true
   containers:
   - name: a
     image: kind-registry:5000/x:1
+    securityContext: {runAsNonRoot: true, runAsUser: 1000, allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}, seccompProfile: {type: RuntimeDefault}}
+    resources: {limits: {cpu: 100m, memory: 64Mi}}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: bad-host-network, namespace: lab}
+spec:
+  hostNetwork: true
+  containers:
+  - name: a
+    image: kind-registry:5000/x:1
+    securityContext: {runAsNonRoot: true, runAsUser: 1000, allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}, seccompProfile: {type: RuntimeDefault}}
+    resources: {limits: {cpu: 100m, memory: 64Mi}}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: bad-hostpath, namespace: lab}
+spec:
+  volumes: [{name: h, hostPath: {path: /}}]
+  containers:
+  - name: a
+    image: kind-registry:5000/x:1
+    securityContext: {runAsNonRoot: true, runAsUser: 1000, allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}, seccompProfile: {type: RuntimeDefault}}
+    resources: {limits: {cpu: 100m, memory: 64Mi}}
+    volumeMounts: [{name: h, mountPath: /host}]
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: good-emptydir, namespace: lab}
+spec:
+  volumes: [{name: e, emptyDir: {}}]
+  containers:
+  - name: a
+    image: kind-registry:5000/x:1
+    securityContext: {runAsNonRoot: true, runAsUser: 1000, allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}, seccompProfile: {type: RuntimeDefault}}
+    resources: {limits: {cpu: 100m, memory: 64Mi}}
+    volumeMounts: [{name: e, mountPath: /tmp}]
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: bad-second-container, namespace: lab}
+spec:
+  containers:
+  - name: a
+    image: kind-registry:5000/x:1
+    securityContext: {runAsNonRoot: true, runAsUser: 1000, allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}, seccompProfile: {type: RuntimeDefault}}
+    resources: {limits: {cpu: 100m, memory: 64Mi}}
+  - name: b
+    image: kind-registry:5000/x:1
+    securityContext: {runAsNonRoot: true, runAsUser: 1000, allowPrivilegeEscalation: true, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}, seccompProfile: {type: RuntimeDefault}}
+    resources: {limits: {cpu: 100m, memory: 64Mi}}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: bad-init-no-limits, namespace: lab}
+spec:
+  initContainers:
+  - name: i
+    image: kind-registry:5000/x:1
+    securityContext: {runAsNonRoot: true, runAsUser: 1000, allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}, seccompProfile: {type: RuntimeDefault}}
+    
+  containers:
+  - name: a
+    image: kind-registry:5000/x:1
+    securityContext: {runAsNonRoot: true, runAsUser: 1000, allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}, seccompProfile: {type: RuntimeDefault}}
+    resources: {limits: {cpu: 100m, memory: 64Mi}}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: bad-init-privileged, namespace: lab}
+spec:
+  initContainers:
+  - name: i
+    image: kind-registry:5000/x:1
+    securityContext: {runAsNonRoot: true, runAsUser: 1000, allowPrivilegeEscalation: false, privileged: true, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}, seccompProfile: {type: RuntimeDefault}}
+    resources: {limits: {cpu: 100m, memory: 64Mi}}
+  containers:
+  - name: a
+    image: kind-registry:5000/x:1
+    securityContext: {runAsNonRoot: true, runAsUser: 1000, allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}, seccompProfile: {type: RuntimeDefault}}
+    resources: {limits: {cpu: 100m, memory: 64Mi}}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: bad-ephemeral-privileged, namespace: lab}
+spec:
+  ephemeralContainers:
+  - name: e
+    image: kind-registry:5000/x:1
+    securityContext: {runAsNonRoot: true, runAsUser: 1000, allowPrivilegeEscalation: false, privileged: true, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}, seccompProfile: {type: RuntimeDefault}}
+    resources: {limits: {cpu: 100m, memory: 64Mi}}
+  containers:
+  - name: a
+    image: kind-registry:5000/x:1
+    securityContext: {runAsNonRoot: true, runAsUser: 1000, allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}, seccompProfile: {type: RuntimeDefault}}
     resources: {limits: {cpu: 100m, memory: 64Mi}}
 ---
 # Autogen check: the same violation inside a Deployment template must fail too.
@@ -79,4 +328,7 @@ spec:
     metadata: {labels: {app: bad}}
     spec:
       containers:
-      - {name: a, image: "kind-registry:5000/x:1", securityContext: {privileged: true}}
+      - name: a
+        image: kind-registry:5000/x:1
+        securityContext: {runAsNonRoot: true, runAsUser: 1000, allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}, seccompProfile: {type: RuntimeDefault}, privileged: true}
+        resources: {limits: {cpu: 100m, memory: 64Mi}}

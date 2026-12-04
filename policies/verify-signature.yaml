@@ -1,8 +1,9 @@
-# Admission: only images signed by the lab cosign key may run from the lab registry, in namespace lab.
+# Admission, deny by default: every image of every pod in namespace lab (containers, initContainers,
+# ephemeralContainers) must be EITHER from the lab registry AND signed by the lab cosign key,
+# OR on the explicit digest allowlist below. Anything else (docker.io, another registry) is denied.
 # Offline trust root (static key, no Fulcio/Rekor); trade-offs in docs/spikes/03-kyverno-signature.md.
 # Pods only: Kyverno autogenerates the Deployment/StatefulSet/DaemonSet/Job/CronJob rules.
 # Scope: the namespace selector keeps this away from falco/monitoring (the chart does not exclude them).
-# Docker Hub images (postgres) do not match matchImageReferences and are never verified here.
 apiVersion: policies.kyverno.io/v1
 kind: ImageValidatingPolicy
 metadata: {name: verify-signature}
@@ -10,12 +11,16 @@ spec:
   validationActions: [Deny]
   failurePolicy: Fail
   evaluation: {background: {enabled: false}}
+  # required:false because the allowlisted postgres image matches "*" but cannot be (and need not be) signed;
+  # the first validation below is what denies everything not allowlisted.
+  validationConfigurations: {required: false}
   matchConstraints:
     namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: lab}}
     resourceRules:
-    - {apiGroups: [""], apiVersions: [v1], operations: [CREATE, UPDATE], resources: [pods]}
+    - {apiGroups: [""], apiVersions: [v1], operations: [CREATE, UPDATE], resources: [pods, pods/ephemeralcontainers]}
+  # "*" so that images outside the lab registry are SEEN (and denied below), not silently skipped.
   matchImageReferences:
-  - glob: "kind-registry:5000/*"
+  - glob: "*"
   attestors:
   - name: labkey # no hyphen: CEL parses attestors.lab-key as a subtraction
     cosign:
@@ -26,7 +31,17 @@ spec:
           M2s1NnK0hFDbkkrxLBWCadLK/H/FJ+uwBhnnFO46x5NZzh25G0O99BUO8g==
           -----END PUBLIC KEY-----
       ctlog: {insecureIgnoreTlog: true, insecureIgnoreSCT: true} # signed offline, no transparency log entry
+  variables:
+  - name: all
+    expression: images.containers + images.initContainers + images.ephemeralContainers
+  # The lab registry has two names (kind-registry:5000 in-cluster, localhost:5001 from the host); both are
+  # pullable on the node (scripts/cluster.sh writes hosts.toml for both), so both must be verified, never skipped.
   validations:
   - expression: >-
-      images.containers.map(image, verifyImageSignatures(image, [attestors.labkey])).all(e, e > 0)
+      variables.all.all(i, i.startsWith('kind-registry:5000/') || i.startsWith('localhost:5001/') ||
+        i.endsWith('@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d'))
+    message: "image is not allowed in lab: only kind-registry:5000/* (signed) or the pinned postgres digest"
+  - expression: >-
+      variables.all.filter(i, i.startsWith('kind-registry:5000/') || i.startsWith('localhost:5001/'))
+        .all(i, verifyImageSignatures(i, [attestors.labkey]) > 0)
     message: "image is not signed by the lab cosign key"

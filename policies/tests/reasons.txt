@@ -1,0 +1,26 @@
+# fixture|message the policy must give for it (checked by `make test-policies`, so a bad fixture cannot fail for the wrong reason)
+bad-privileged|privileged containers are not allowed
+bad-priv-escalation|allowPrivilegeEscalation must be false
+bad-priv-escalation-unset|allowPrivilegeEscalation must be false
+bad-cap-add|adding Linux capabilities is not allowed
+bad-cap-no-drop-all|containers must drop ALL capabilities
+bad-writable-rootfs|readOnlyRootFilesystem must be true
+bad-root-explicit|containers must run as non-root
+bad-root-default|containers must run as non-root
+bad-nonroot-false-overrides-pod|containers must run as non-root
+bad-seccomp-unconfined|seccompProfile must be RuntimeDefault or Localhost
+bad-seccomp-unset|seccompProfile must be RuntimeDefault or Localhost
+bad-no-limits|non-zero cpu and memory limits
+bad-no-memory-limit|non-zero cpu and memory limits
+bad-no-cpu-limit|non-zero cpu and memory limits
+bad-zero-cpu|non-zero cpu and memory limits
+bad-zero-cpu-m|non-zero cpu and memory limits
+bad-zero-memory|non-zero cpu and memory limits
+bad-host-pid|hostPID, hostIPC and hostNetwork are not allowed
+bad-host-ipc|hostPID, hostIPC and hostNetwork are not allowed
+bad-host-network|hostPID, hostIPC and hostNetwork are not allowed
+bad-hostpath|hostPath volumes are not allowed
+bad-second-container|allowPrivilegeEscalation must be false
+bad-init-no-limits|non-zero cpu and memory limits
+bad-init-privileged|privileged containers are not allowed
+bad-ephemeral-privileged|privileged containers are not allowed
