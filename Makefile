@@ -26,7 +26,7 @@ PG_IMAGE := postgres:16.16-alpine3.24@sha256:f2f98726820d0342055351c6e9d36e705f5
 REGISTRY := localhost:5001
 GO_RUN := docker run --rm -v $(CURDIR):/src -w /src -v lab-gomod:/go/pkg/mod -v lab-gocache:/root/.cache/go-build -e CGO_ENABLED=0 -e GOFLAGS=-buildvcs=false $(GO_IMAGE)
 
-.PHONY: test test-int vet-unsafe image-v1 image-v2
+.PHONY: test test-int vet-unsafe image-v1 image-v2 check-images
 
 test:
 	$(GO_RUN) go test ./...
@@ -54,3 +54,17 @@ image-v1:
 
 image-v2:
 	docker build --target runtime -t $(REGISTRY)/api:v2 .
+
+# Gate: v2 must have no shell and no trace of the unsafe /diag; v1 must have both.
+# Exits non-zero on any mismatch (becomes a CI gate in Task 8).
+check-images: image-v1 image-v2
+	set -e; fail=0; tmp=$$(mktemp -d); \
+	trap 'rm -rf $$tmp; docker rm -f lab-chk-v1 lab-chk-v2 >/dev/null 2>&1' EXIT; \
+	if docker run --rm --entrypoint /bin/sh $(REGISTRY)/api:v2 -c true >/dev/null 2>&1; then echo "FAIL v2 has /bin/sh"; fail=1; else echo "ok   v2 has no /bin/sh"; fi; \
+	if docker run --rm $(REGISTRY)/api:v1 /bin/sh -c true >/dev/null 2>&1; then echo "ok   v1 has /bin/sh"; else echo "FAIL v1 has no /bin/sh"; fail=1; fi; \
+	docker create --name lab-chk-v1 $(REGISTRY)/api:v1 >/dev/null; docker cp lab-chk-v1:/usr/local/bin/api $$tmp/v1; \
+	docker create --name lab-chk-v2 $(REGISTRY)/api:v2 >/dev/null; docker cp lab-chk-v2:/usr/local/bin/api $$tmp/v2; \
+	n1=$$(grep -ac 'getent hosts' $$tmp/v1 || true); n2=$$(grep -ac 'getent hosts' $$tmp/v2 || true); \
+	if [ "$$n1" -ge 1 ]; then echo "ok   v1 binary contains the unsafe command string"; else echo "FAIL v1 binary lacks it"; fail=1; fi; \
+	if [ "$$n2" -eq 0 ]; then echo "ok   v2 binary does not contain it"; else echo "FAIL v2 binary contains it"; fail=1; fi; \
+	exit $$fail

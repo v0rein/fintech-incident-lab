@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // Needs TEST_DATABASE_URL (make test-int sets it). Missing means fail, not skip:
@@ -108,5 +109,18 @@ func TestPostgres_Opposite_Transfers_No_Deadlock(t *testing.T) {
 
 	if total := mustBalance(t, p, a.ID) + mustBalance(t, p, b.ID); total != 20000 {
 		t.Fatalf("total = %d, want 20000", total)
+	}
+}
+
+// A pool pointed at a dead address must report not-ready, and construction must
+// fail fast rather than hang.
+func TestPostgres_Unreachable_Fails_Fast(t *testing.T) {
+	start := time.Now()
+	_, err := NewPostgres(context.Background(), "postgres://postgres@127.0.0.1:1/postgres?sslmode=disable&connect_timeout=2")
+	if err == nil {
+		t.Fatal("NewPostgres against a dead address succeeded")
+	}
+	if d := time.Since(start); d > startupTimeout+2*time.Second {
+		t.Fatalf("took %v, want <= startupTimeout", d)
 	}
 }

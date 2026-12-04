@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -18,7 +19,15 @@ const schema = `CREATE TABLE IF NOT EXISTS accounts (
 
 type Postgres struct{ pool *pgxpool.Pool }
 
+// startupTimeout bounds connect + schema so a blackholed DB fails fast
+// (CrashLoopBackOff) instead of hanging the pod forever.
+const startupTimeout = 10 * time.Second
+
+const pingTimeout = 2 * time.Second
+
 func NewPostgres(ctx context.Context, url string) (*Postgres, error) {
+	ctx, cancel := context.WithTimeout(ctx, startupTimeout)
+	defer cancel()
 	pool, err := pgxpool.New(ctx, url)
 	if err != nil {
 		return nil, err
@@ -37,8 +46,16 @@ func (p *Postgres) CreateAccount(ctx context.Context, owner string, opening int6
 		return Account{}, err
 	}
 	a := Account{ID: newID(), Owner: owner, Balance: opening}
-	_, err := p.pool.Exec(ctx, `INSERT INTO accounts (id, owner, balance) VALUES ($1, $2, $3)`, a.ID, a.Owner, a.Balance)
-	return a, err
+	if _, err := p.pool.Exec(ctx, `INSERT INTO accounts (id, owner, balance) VALUES ($1, $2, $3)`, a.ID, a.Owner, a.Balance); err != nil {
+		return Account{}, err
+	}
+	return a, nil
+}
+
+func (p *Postgres) Ping(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, pingTimeout)
+	defer cancel()
+	return p.pool.Ping(ctx)
 }
 
 // Transfer runs in one transaction. Both rows are locked with FOR UPDATE in id
@@ -90,6 +107,9 @@ func (p *Postgres) Transfer(ctx context.Context, from, to string, amount int64) 
 }
 
 func (p *Postgres) Balance(ctx context.Context, id string) (int64, error) {
+	if err := validID(id); err != nil {
+		return 0, err
+	}
 	var b int64
 	err := p.pool.QueryRow(ctx, `SELECT balance FROM accounts WHERE id = $1`, id).Scan(&b)
 	if errors.Is(err, pgx.ErrNoRows) {

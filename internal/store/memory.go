@@ -24,20 +24,6 @@ func newID() string {
 	return hex.EncodeToString(b)
 }
 
-func validAccount(owner string, opening int64) error {
-	if owner == "" || opening < 0 {
-		return ErrInvalid
-	}
-	return nil
-}
-
-func validTransfer(from, to string, amount int64) error {
-	if amount <= 0 || from == to {
-		return ErrInvalid
-	}
-	return nil
-}
-
 func (m *Memory) CreateAccount(_ context.Context, owner string, opening int64) (Account, error) {
 	if err := validAccount(owner, opening); err != nil {
 		return Account{}, err
@@ -70,7 +56,12 @@ func (m *Memory) Transfer(_ context.Context, from, to string, amount int64) erro
 	return nil
 }
 
+func (m *Memory) Ping(context.Context) error { return nil }
+
 func (m *Memory) Balance(_ context.Context, id string) (int64, error) {
+	if err := validID(id); err != nil {
+		return 0, err
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	a := m.accs[id]

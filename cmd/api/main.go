@@ -14,21 +14,29 @@ import (
 	"github.com/v0rein/fintech-incident-lab/internal/store"
 )
 
+const drainTimeout = 10 * time.Second
+
+func openStore(ctx context.Context) (store.Store, func()) {
+	if os.Getenv("STORE") == "memory" { // explicit opt-in, never a silent fallback
+		log.Print("STORE=memory: in-memory store (data is lost on restart)")
+		return store.NewMemory(), func() {}
+	}
+	url := os.Getenv("DATABASE_URL")
+	if url == "" {
+		log.Fatal("DATABASE_URL is not set (set STORE=memory to use the in-memory store)")
+	}
+	p, err := store.NewPostgres(ctx, url)
+	if err != nil {
+		log.Fatalf("postgres: %v", err)
+	}
+	return p, p.Close
+}
+
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	var s store.Store = store.NewMemory()
-	if url := os.Getenv("DATABASE_URL"); url != "" {
-		p, err := store.NewPostgres(ctx, url)
-		if err != nil {
-			log.Fatalf("postgres: %v", err)
-		}
-		defer p.Close()
-		s = p
-	} else {
-		log.Print("DATABASE_URL unset: using the in-memory store (data is lost on restart)")
-	}
+	s, closeStore := openStore(ctx)
 
 	addr := os.Getenv("ADDR")
 	if addr == "" {
@@ -41,14 +49,26 @@ func main() {
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      15 * time.Second,
 	}
+
+	// ListenAndServe returns the instant Shutdown is called, not when requests
+	// drain. main must wait for Shutdown itself, or closeStore runs under
+	// in-flight requests.
+	drained := make(chan struct{})
 	go func() {
+		defer close(drained)
 		<-ctx.Done()
-		sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		sctx, cancel := context.WithTimeout(context.Background(), drainTimeout)
 		defer cancel()
-		_ = srv.Shutdown(sctx)
+		if err := srv.Shutdown(sctx); err != nil {
+			log.Printf("shutdown: %v", err)
+		}
 	}()
+
 	log.Printf("listening on %s", addr)
 	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
-		log.Fatal(err)
+		log.Fatal(err) // listen failed; nothing to drain
 	}
+	<-drained
+	closeStore()
+	log.Print("stopped")
 }
