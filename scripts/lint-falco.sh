@@ -22,6 +22,10 @@ lint() {
 ' "$out" | sed -n '/with warnings/,$p' >&2; echo "lint FAIL: falco warnings in $f" >&2; return 1; fi
   for r in "${required[@]}"; do
     grep -qxF -- "- rule: $r" "$f" || { echo "lint FAIL: rule '$r' missing from $f" >&2; return 1; }
+    # the rule block (from its "- rule:" line to the next top-level item) must not carry `enabled: false`
+    if awk -v n="- rule: $r" '$0 == n {inb=1; next} /^- / {inb=0} inb && /^[ ]+enabled:[ ]*false/ {bad=1} END {exit !bad}' "$f"; then
+      echo "lint FAIL: rule '$r' is disabled (enabled: false) in $f" >&2; return 1
+    fi
   done
   echo "lint ok: $f ($(grep -c '^- rule:' "$f") rules, falco validated)"
 }
