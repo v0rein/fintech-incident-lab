@@ -11,10 +11,10 @@ Both policies match only `namespace=lab` (`namespaceSelector` on `kubernetes.io/
 
 ### What `verify-signature` enforces (deny by default)
 Every image of every pod in `lab` (containers, initContainers, ephemeralContainers) must be either:
-- under `kind-registry:5000/` or `localhost:5001/` (the same registry under its two names; both are pullable on the node) AND signed by the lab key (`labkey`), or
+- under `kind-registry:5000/` AND signed by the lab key (`labkey`), or
 - on the allowlist: today only the postgres digest used by `deploy/postgres.yaml` (`...@sha256:f2f98726...`).
 
-Anything else (docker.io, another registry, a tag-only postgres) is denied with "image is not allowed in lab". Adding an image means editing the policy; there is no wildcard. `validationConfigurations.required: false` is needed because the allowlisted postgres image matches `*` but is never signed; the allowlist expression is what denies everything else. The `localhost:5001` alias is verified, not skipped: Kyverno runs in the cluster and cannot reach the host's `localhost:5001`, so it fails closed (denied with an error naming `localhost:5001`) rather than admitting; this is asserted in `make demo-admission`.
+Anything else (docker.io, another registry, a tag-only postgres, or the `localhost:5001/` host-alias of the lab registry) is denied with "image is not allowed in lab". Adding an image means editing the policy; there is no wildcard. `validationConfigurations.required: false` is needed because the allowlisted postgres image matches `*` but is never signed; the allowlist expression is what denies everything else. The `localhost:5001` alias is deliberately NOT in the allowed set: Kyverno runs in the cluster and cannot dial the host's `localhost:5001`, so allowing it would make the decision depend on a connection error (fail-closed via `failurePolicy: Fail`) instead of a policy rule. Denying it in the allowlist gives a clear reason and does not rely on the network. The lab only ever deploys by the `kind-registry:5000` name.
 
 Out of scope: the signature proves "someone holding the lab key signed this digest", nothing about what is inside it (see the offline trade-offs in `docs/spikes/03-kyverno-signature.md`). The postgres digest is trusted by pin, not by signature.
 
@@ -26,9 +26,9 @@ For containers, initContainers and ephemeralContainers (`kubectl debug` is match
 - non-root: `runAsNonRoot` true and `runAsUser` not 0 (container value overrides pod value; unset is denied);
 - seccomp `RuntimeDefault` or `Localhost` (unset or `Unconfined` is denied);
 - cpu AND memory limits present and greater than zero (`"0"`, `0m`, `0Mi` are denied; parsed as quantities);
-- `hostPID`, `hostIPC`, `hostNetwork` false or unset; no `hostPath` volume.
+- `hostPID`, `hostIPC`, `hostNetwork` false or unset; no `hostPath` volume; no `hostPort`; volumes limited to an allowlist (`emptyDir`, `configMap`, `secret`, `projected`, `downwardAPI`, `persistentVolumeClaim`, `ephemeral`) so `nfs`, `csi`, `gitRepo` and the like are denied.
 
-Explicitly NOT enforced: `hostPort`, sysctls, SELinux/AppArmor options, volume types other than `hostPath` (for example `nfs`, `csi`), `procMount`, service-account choice, image pull policy, resource *requests*, network egress (that is NetworkPolicy, Task 10). This is a baseline for the lab's threat story ("attacker launches their own pod"), not a full Pod Security Standard.
+Explicitly NOT enforced: sysctls, SELinux/AppArmor options, `procMount`, service-account choice, image pull policy, resource *requests*, ephemeral-storage limits, network egress (that is NetworkPolicy, Task 10). This is a baseline for the lab's threat story ("attacker launches their own pod"), not a full Pod Security Standard.
 
 Proof 2 of the review (SYS_ADMIN, hostPID, hostNetwork, hostPath `/`, zero limits, allowPrivilegeEscalation) and proof 1 (docker.io image) are all denied now; `make demo-admission` asserts the deny reason of each.
 

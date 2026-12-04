@@ -56,3 +56,10 @@ spec:
     message: "hostPID, hostIPC and hostNetwork are not allowed"
   - expression: '!object.spec.?volumes.orValue([]).exists(v, has(v.hostPath))'
     message: "hostPath volumes are not allowed"
+  - expression: 'variables.containers.all(c, !c.?ports.orValue([]).exists(p, has(p.hostPort)))'
+    message: "hostPort is not allowed"
+  - expression: >-
+      object.spec.?volumes.orValue([]).all(v,
+        has(v.emptyDir) || has(v.configMap) || has(v.secret) || has(v.projected) ||
+        has(v.downwardAPI) || has(v.persistentVolumeClaim) || has(v.ephemeral))
+    message: "only emptyDir, configMap, secret, projected, downwardAPI, persistentVolumeClaim and ephemeral volumes are allowed"

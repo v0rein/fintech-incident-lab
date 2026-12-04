@@ -24,3 +24,4 @@ bad-second-container|allowPrivilegeEscalation must be false
 bad-init-no-limits|non-zero cpu and memory limits
 bad-init-privileged|privileged containers are not allowed
 bad-ephemeral-privileged|privileged containers are not allowed
+bad-deploy|allowPrivilegeEscalation must be false

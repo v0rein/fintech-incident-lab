@@ -330,5 +330,5 @@ spec:
       containers:
       - name: a
         image: kind-registry:5000/x:1
-        securityContext: {runAsNonRoot: true, runAsUser: 1000, allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}, seccompProfile: {type: RuntimeDefault}, privileged: true}
+        securityContext: {runAsNonRoot: true, runAsUser: 1000, allowPrivilegeEscalation: true, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}, seccompProfile: {type: RuntimeDefault}}
         resources: {limits: {cpu: 100m, memory: 64Mi}}

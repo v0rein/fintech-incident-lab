@@ -34,14 +34,17 @@ spec:
   variables:
   - name: all
     expression: images.containers + images.initContainers + images.ephemeralContainers
-  # The lab registry has two names (kind-registry:5000 in-cluster, localhost:5001 from the host); both are
-  # pullable on the node (scripts/cluster.sh writes hosts.toml for both), so both must be verified, never skipped.
+  # The lab registry has two names (kind-registry:5000 in-cluster, localhost:5001 from the host) and both are
+  # pullable on the node, because scripts/cluster.sh writes a hosts.toml for each. Only the in-cluster name is
+  # allowed: Kyverno runs inside the cluster and cannot dial the host's localhost:5001, so allowing that alias
+  # would make the denial depend on a connection error (fail-closed through failurePolicy: Fail) instead of a
+  # policy decision. Denying it here gives a clear reason and does not rely on the network.
   validations:
   - expression: >-
-      variables.all.all(i, i.startsWith('kind-registry:5000/') || i.startsWith('localhost:5001/') ||
+      variables.all.all(i, i.startsWith('kind-registry:5000/') ||
         i.endsWith('@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d'))
     message: "image is not allowed in lab: only kind-registry:5000/* (signed) or the pinned postgres digest"
   - expression: >-
-      variables.all.filter(i, i.startsWith('kind-registry:5000/') || i.startsWith('localhost:5001/'))
+      variables.all.filter(i, i.startsWith('kind-registry:5000/'))
         .all(i, verifyImageSignatures(i, [attestors.labkey]) > 0)
     message: "image is not signed by the lab cosign key"

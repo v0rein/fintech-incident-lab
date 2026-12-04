@@ -22,7 +22,7 @@ cleanup() {
   kubectl -n $NS delete deploy demo-unsigned --ignore-not-found --wait=false >/dev/null 2>&1
 }
 # A killed earlier run must not poison this one.
-cleanup; kubectl -n $NS delete pod --ignore-not-found --wait=false $(kubectl -n $NS get pods -o name 2>/dev/null | grep -E '/(demo|h|byp|adhoc)-' | sed 's#pod/##') >/dev/null 2>&1
+cleanup
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"; cleanup' EXIT
 
 # Unsigned image: same base, different label => different digest, never signed. Content is fixed, so the digest is stable.
@@ -57,7 +57,7 @@ pod() { # name image [securityContext-json] [resources-json] [extra spec] [extra
 try() { local o; o=$(kubectl create -f - 2>&1); rc=$?; check "$1" "$2" "$3" $rc "$o"; }
 
 pod demo-unsigned "$unsigned" | try "unsigned image, bare Pod" denied "image is not signed by the lab cosign key"
-pod demo-unsigned-alias "$unsigned_alias" | try "unsigned image via localhost:5001 alias (fails closed)" denied "localhost:5001"
+pod demo-unsigned-alias "$unsigned_alias" | try "image via the localhost:5001 alias (not the allowed name)" denied "image is not allowed in lab"
 pod demo-dockerhub docker.io/library/alpine:3.23 | try "docker.io image (not allowlisted)" denied "image is not allowed in lab"
 
 o=$(cat <<YAML | kubectl create -f - 2>&1
