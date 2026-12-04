@@ -1,13 +1,75 @@
 # fintech-incident-lab
 
-A local lab that stages an incident against a small Go transfer API on a kind cluster, then measures time-to-detect and time-to-restore.
-Admission control (Kyverno), runtime detection (Falco), network policy and an availability SLO are the controls under test.
-Everything runs on one laptop (Windows + WSL2 + Docker); no cloud account is needed for the local phases.
+One incident, end to end, on a laptop: an attacker gets a shell in a small Go money-transfer API running on a kind cluster, and the lab measures what stops, detects and recovers from it. The controls under test are Kyverno admission, Falco runtime detection, NetworkPolicy and an availability SLO. Phase 1 (admission control) is built and runs; the rest is not built yet. See [Proven / not proven](#proven--not-proven).
+
+The app is a Go transfer API with Postgres (accounts, transfers). It ships with one deliberate, labelled weakness: `POST /diag` in the `v1` image runs a shell command built from user input (`internal/api/diag_unsafe.go`, compiled only with `-tags lab_unsafe`). The `v2` image is the fix: a safe resolver, no shell in the image. The lab attacks only its own app, on loopback; there is no exploit tooling beyond that.
+
+## The incident, stage by stage
+
+| # | Stage | Control | Status |
+|---|---|---|---|
+| 1 | Attacker gets a shell in the API pod via `/diag` | Falco rules: shell spawned, sensitive file read, unexpected outbound | Pending. Spike 02 shows Falco runs here and names pod and container; the lab rules and alert path are not written |
+| 2 | Attacker launches their own pod: unsigned image, privileged, root, host mounts | Kyverno admission (`policies/`) | **Proven**, `make demo-admission` |
+| 3 | Attacker reaches other services or sends data out | NetworkPolicy default-deny with explicit allows | Pending. Spike 01 shows the default CNI enforces policy; the lab policies are not written |
+| 4 | Attacker uses cloud credentials found in the pod | Short-lived credentials scoped to one S3 prefix | Pending, AWS half not started |
+| 5 | SRE view: SLO burn, scripted recovery to the fixed `v2` image, credential rotation | Prometheus/Grafana, rollout | Pending |
+| 6 | Blameless postmortem, incident-notice draft, control-to-ISO 27001 table | Docs from the real timeline | Pending |
+
+## Run phase 1
+
+Needs Windows with WSL2 (Ubuntu) or Linux, Docker, `make`, `curl`. Docker's VM needs about 8 GB; idle kind is about 650 MiB, with Falco about 960 MiB (spike 01, 02). Run from the WSL filesystem view of the repo.
+
+```bash
+make doctor            # checks WSL, Docker, memory, BTF, pinned tools
+make tools             # kind, kubectl, helm, cosign, kyverno into .bin/ (sha256 checked against tools.env)
+make up                # kind + registry, Kyverno + policies, build v1, sign by digest, deploy API + Postgres
+make demo-admission    # tries bad pods in namespace lab, asserts each deny reason; non-zero on any mismatch
+make smoke             # two accounts, one transfer, asserts both balances
+```
+
+Without a cluster: `make test` (unit tests), `make test-int` (against a throwaway Postgres), `make test-policies` (Kyverno policy tests, offline), `make check-images`. `make down` deletes the cluster.
+
+`make up` writes `.env` (database password, gitignored, never printed). It does not create the cosign key: `make sign` reads `.keys/cosign.key` and `.keys/cosign.password`, which are gitignored and exist only on the author's machine. The committed `policies/cosign.pub` is the matching public key. To run `make up` from a fresh clone, generate your own pair (`cosign generate-key-pair --output-key-prefix .keys/cosign`, see spike 03) and replace the key in `policies/verify-signature.yaml` and `policies/cosign.pub`; otherwise the signing step fails. Making this one command is not done.
+
+## What each spike proved
+
+- [Spike 01, cluster and NetworkPolicy](docs/spikes/01-cluster-networkpolicy.md): kind's default CNI (kindnet) enforces default-deny ingress and egress plus one allow rule, so no Calico install is needed.
+- [Spike 02, Falco](docs/spikes/02-falco.md): the `modern_ebpf` driver works on this WSL2 kernel, and events carry pod and container names. The stock "Terminal shell" rule needs a TTY, so a shell spawned by the `/diag` injection fires nothing; the lab needs its own rule.
+- [Spike 03, Kyverno signature](docs/spikes/03-kyverno-signature.md): Kyverno verifies a cosign signature on an image in the plain-HTTP local registry with a static public key, with no Sigstore service involved.
+
+Policy design and the exact deny rules are in [docs/decisions.md](docs/decisions.md).
 
 ## Proven / not proven
 
-Work in progress. Proven so far, each with a note under `docs/spikes/`: NetworkPolicy is enforced by kind's default CNI (spike 01), Falco's modern eBPF probe runs on this WSL2 kernel and reports pod and container names (spike 02), and Kyverno verifies a cosign signature on an image in the local plain-HTTP registry using a static key, with no Sigstore service in the loop (spike 03). The transfer API conserves money under 2000 concurrent transfers, and `make check-images` proves the deliberate `/diag` weakness is compiled into the `v1` image only, never into `v2`.
+Proven:
 
-Not proven yet: the incident itself (stages 1 to 3), the SLO burn and recovery, the AWS identity evidence, and the compliance mapping.
+- Admission control in namespace `lab`: unsigned images, other registries, privileged pods, added capabilities, root, missing limits, `hostPID`/`hostIPC`/`hostNetwork`, `hostPath`, `hostPort` and non-allowlisted volume types are denied, each with its own reason (`make demo-admission`, and offline `make test-policies`: 37 Kyverno CLI results plus a one-reason-per-fixture check). The signed, hardened API is admitted.
+- Money invariant: zero or negative amounts, same-account, unknown-account and overdraft transfers change no balance; 2000 concurrent transfers conserve the total (unit tests, and Postgres integration tests).
+- `make check-images`: the `v2` image has no shell and its binary lacks the unsafe command string; `v1` has both. This is a CI gate, so the planted weakness cannot reach `v2`.
 
-By design, not a gap to fix: there is no authentication, so anyone who can reach the API can open an account or move money between accounts they know the IDs of. There are no idempotency keys, so a client that retries after an ambiguous response (a commit that succeeded but whose reply was lost) can double-spend. `/diag` on `v2` resolves names, so it can map cluster-internal services and trigger outbound DNS; that is reconnaissance help, not SSRF, and the NetworkPolicy and Falco stages are what answer it.
+Not proven (pending): Falco detection and the alert path, time-to-detect; NetworkPolicy stage; SLO, error-budget alert, recovery and time-to-restore; AWS identity (short-lived scoped credentials, CloudTrail evidence); the compliance map.
+
+By design, not gaps to fix: the API has no authentication, so anyone who can reach it can open accounts and move money. There are no idempotency keys, so a client retrying after a lost reply can double-spend. `/diag` on `v2` resolves names, which can map cluster-internal services and cause outbound DNS; that is reconnaissance help, and the NetworkPolicy and Falco stages are what answer it.
+
+## Known differences from the design
+
+- **Image signing is local and key-based.** `make up` signs the pushed digest with a cosign key kept in `.keys/` on the author's machine, and Kyverno trusts that one public key (`policies/cosign.pub`). This is a different trust root from [secure-batch-pipeline](https://github.com/v0rein/secure-batch-pipeline), where CI signs keylessly (GitHub OIDC, Fulcio, Rekor) and the signature says "this exact workflow built it". Here the signature says only "someone holding this key signed this digest": it proves nothing about the build, and whoever holds the key can sign anything. The upside is that it works offline in a kind cluster. CI in this repo builds the images and checks them but does not sign or push them.
+- **Kyverno allows plain HTTP for registries controller-wide** (`allowInsecureRegistry`), needed for the local registry. Local lab only.
+- **Integration tests run in CI on the GitHub runner's Docker** against a throwaway Postgres (`make test-int`); they need no cluster. Anything that needs the cluster (`make up`, `demo-admission`, `smoke`) runs locally only. CI has no cluster.
+- **The AWS half is not started.** No AWS resource exists for this repo.
+- **Falco rules package is not fully pinned**: the chart pulls `falco-rules:5`, a moving major tag (spike 02).
+
+## CI
+
+`.github/workflows/ci.yml`, every job a real gate, aggregated by `ci-ok` (the required check on `main`). Actions are pinned by commit SHA, tools by version and sha256 or image digest, and the Go toolchain by image digest.
+
+| Job | What it runs |
+|---|---|
+| `go-test` | `make test`, `make test-int` (pinned Postgres container), `make vet-unsafe` |
+| `policy-test` | `make tools`, then `make test-policies` with the pinned Kyverno CLI, offline |
+| `gitleaks` | full history of `HEAD`, fails on any finding or zero commits scanned |
+| `image-build` | builds `v1` and `v2` (no push), then `make check-images` |
+| `govulncheck` | pinned `govulncheck` against the module, in the pinned Go image; fails on any reachable advisory, no ignore list |
+| `ci-ok` | succeeds only if all of the above succeeded |
+
+Runs on push to `main`, pull requests and Mondays (a new Go advisory should turn `main` red without a commit).

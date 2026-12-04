@@ -1,0 +1,31 @@
+version: 2
+# Weekly, grouped, 7-day cooldown on new releases. SHA-pinned actions and digest-pinned images are bumped by these
+# PRs, never by hand-editing floating tags. Not covered (bump by hand): the gitleaks image and GOVULNCHECK_VERSION in
+# ci.yml, GO_IMAGE/PG_IMAGE in the Makefile (GO_IMAGE mirrors the Dockerfile builder stage), the tools in tools.env.
+updates:
+  - package-ecosystem: gomod
+    directory: /
+    schedule: {interval: weekly}
+    cooldown: {default-days: 7}
+    open-pull-requests-limit: 5
+    commit-message: {prefix: deps}
+    groups:
+      go-minor-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: docker
+    directory: /
+    schedule: {interval: weekly}
+    cooldown: {default-days: 7}
+    open-pull-requests-limit: 3
+    commit-message: {prefix: deps}
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: {interval: weekly}
+    cooldown: {default-days: 7}
+    open-pull-requests-limit: 5
+    commit-message: {prefix: ci}
+    groups:
+      actions:
+        patterns: ["*"]

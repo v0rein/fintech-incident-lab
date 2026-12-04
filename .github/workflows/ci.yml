@@ -1,0 +1,132 @@
+name: ci
+
+# Every job is a failing gate; `ci-ok` is the single required status check for branch protection.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  # Mondays 06:17 UTC. Advisory DBs move without a commit: a new Go vulnerability must turn main red.
+  schedule:
+    - cron: "17 6 * * 1"
+
+# Nothing by default; each job asks for exactly what it needs.
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+env:
+  # Same pin as secure-batch-pipeline.
+  GITLEAKS_IMAGE: zricethezav/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
+  # The Go and Postgres images used by `make test*` are pinned by digest in the Makefile (GO_IMAGE, PG_IMAGE);
+  # the govulncheck job reads GO_IMAGE from there so the toolchain has one source of truth.
+  GOVULNCHECK_VERSION: v1.10.0
+
+jobs:
+  go-test:
+    name: go test (unit, integration vs Postgres, vet lab_unsafe)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Unit tests (pinned golang image)
+        run: make test
+      - name: Integration tests (throwaway pinned Postgres; a missing DB fails, never skips)
+        run: make test-int
+      - name: vet the lab_unsafe build
+        run: make vet-unsafe
+
+  policy-test:
+    name: policy tests (kyverno CLI, offline)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned tools (sha256 checked against tools.env)
+        run: make tools
+      - name: kyverno test, deny-reason check, offline parse of the signature policy
+        run: make test-policies
+
+  gitleaks:
+    name: gitleaks (full history)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Scan every commit
+        # safe.directory via env: the checkout is owned by the runner uid, not the container's root. Without it
+        # git fails inside gitleaks, which still exits 0 after "0 commits scanned", so the step also requires a
+        # non-zero commit count. --log-opts=HEAD: history of the commit under test only, not every fetched ref.
+        run: |
+          rc=0
+          docker run --rm -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/repo -v "$PWD:/repo:ro" "$GITLEAKS_IMAGE" git --redact --no-banner --exit-code 1 --log-opts=HEAD /repo > "$RUNNER_TEMP/gitleaks.out" 2>&1 || rc=$?
+          cat "$RUNNER_TEMP/gitleaks.out"
+          grep -Eq '[1-9][0-9]* commits scanned' "$RUNNER_TEMP/gitleaks.out" || { echo "gitleaks scanned no commits"; exit 1; }
+          exit "$rc"
+
+  image-build:
+    name: image build (v1 lab-unsafe, v2 fixed) + check-images
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build both targets (no push) and assert v2 has no shell and no unsafe command string, v1 has both
+        run: make check-images
+
+  govulncheck:
+    name: govulncheck (module + stdlib of the pinned Go image)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: govulncheck, fail on any reachable advisory
+        # Default mode (source): exits non-zero only when the code calls a vulnerable symbol. The tool is built
+        # inside the same digest-pinned golang image the tests use. No ignore list: a finding fails the job.
+        run: |
+          img=$(sed -n 's/^GO_IMAGE := //p' Makefile)
+          [ -n "$img" ] || { echo "GO_IMAGE not found in Makefile"; exit 1; }
+          docker run --rm -v "$PWD:/src:ro" -w /src -e CGO_ENABLED=0 -e GOFLAGS=-buildvcs=false "$img" \
+            sh -c "go install golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION} && /go/bin/govulncheck ./..."
+
+  # The one required status check. `if: always()` so a failed or skipped gate cannot leave this pending/green.
+  ci-ok:
+    name: ci-ok
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    if: always()
+    needs: [go-test, policy-test, gitleaks, image-build, govulncheck]
+    env:
+      RESULTS: ${{ toJSON(needs) }}
+    steps:
+      - name: Every gate succeeded
+        run: |
+          python3 - <<'PY'
+          import json, os, sys
+          bad = {k: v["result"] for k, v in json.loads(os.environ["RESULTS"]).items() if v["result"] != "success"}
+          print(bad or "all gates succeeded")
+          sys.exit(1 if bad else 0)
+          PY
