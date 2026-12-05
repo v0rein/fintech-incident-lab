@@ -71,7 +71,7 @@ jobs:
         run: make lint-falco
 
   timeline-selfcheck:
-    name: timeline selfcheck (MTTD/MTTR arithmetic, pure Python)
+    name: selfcheck (MTTD/MTTR arithmetic and the incident summary renderer, pure Python)
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -80,7 +80,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Fixtures for MTTD (earliest alert at or after start), MTTR, not detected, not restored, malformed lines
+      - name: Fixtures for MTTD, MTTR, detect-to-contain, not detected, malformed lines; alert episodes, summary rendering, evidence scrub
         run: make selfcheck
 
   slo-test:

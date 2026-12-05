@@ -1,0 +1,34 @@
+== recover run r1, 2026-12-05T18:04:15Z
+current api pods: api-<rs>-2phwn  (pod IP 10.244.0.49), image kind-registry:5000/api@sha256:<digest>
+== contain-start 18:04:16
+== 1 build, push and sign v2
+   ok   v2 image pushed and signed (cosign verify against the lab key passes)
+== 2 open a simulated attacker session with the OLD password
+   ok   session pid 172704 is connected with the old credential and running a query
+role sessions before rotation (pid|client|application): 171755|10.244.0.49|- 171855|10.244.0.49|- 172238|10.244.0.49|- 172353|10.244.0.49|- 172704|10.244.0.7|lab-old-credential-session 
+   ok   4 live session(s) belong to the compromised pod
+== 3 rotate the role password with ALTER ROLE (Postgres is not restarted)
+   ok   ALTER ROLE executed at 2026-12-05T18:04:25Z
+== 4 Secret db and .env
+   ok   .env rewritten with the new DB_PASSWORD (mode 600, value not shown)
+   ok   Secret db patched: resourceVersion 248590 -> 251940 (value equals .env, not the old one)
+== 5 terminate every session of the role
+   ok   pg_terminate_backend returned true for 5 session(s) at 2026-12-05T18:04:29Z
+   ok   none of the 5 old pids (171755 171855 172238 172353 172704 ) exists any more, including the simulated attacker 172704
+   ok   no session from the compromised pod (10.244.0.49) is open
+   ok   the simulated attacker's own client reports: FATAL: terminating connection due to administrator command server closed the connection unexpectedly 	This probably means the server terminated abnormally 	before or while processing the request. connection to server was lost 
+== 5b the old password is rejected, the new one works (TCP login, scram)
+   ok   old password: FATAL password authentication failed for user "lab"
+   ok   new password: login ok
+   info Postgres logged 23 failed password attempt(s) since the rotation (one is the check above; others are the old pod reconnecting with the old password)
+== 6 deploy v2 by digest
+   ok   old pod(s) gone: api-<rs>-2phwn 
+== 7 verify
+   ok   pod api-<rs>-8p2ch image=v2-by-digest ready=True restarts=0 created_after_secret_patch=True
+   ok   Secret db resourceVersion unchanged since the patch (251940): every api pod above started after it, so none carries the old password
+   note the check is on pod age and the Secret, not behaviour: the v2 container has no shell to read its env from, and the pgx pool fixes the password at start
+   ok   role sessions now (pid|client): 172887|10.244.0.51  ; none from the old pod IP 10.244.0.49
+   ok   /readyz 200 from lab-client through the Service (under the default-deny NetworkPolicy)
+   ok   the stage-1 injection (host="localhost; id") is refused with HTTP 400 and runs nothing
+   ok   smoke: smoke ok
+== contain-done 18:04:59

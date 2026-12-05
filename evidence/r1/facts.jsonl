@@ -1,0 +1,22 @@
+{"k": "node_mem_start_mib", "v": "2356"}
+{"k": "budget_before", "v": "-17.177502968185692"}
+{"k": "baseline_alerts", "v": "ApiNoTraffic firing;"}
+{"k": "restarts_before", "v": "0"}
+{"k": "load_rps_before", "v": "5.488888888888888"}
+{"k": "throttled_before", "v": "3"}
+{"k": "burners", "v": "16"}
+{"k": "burn_secs", "v": "780"}
+{"k": "burners_seen", "v": "16"}
+{"k": "hold_result", "v": "ApiLatencyBudgetBurn firing in Prometheus after 146 s of burn; Alertmanager active: 1"}
+{"k": "hold_max", "v": "600"}
+{"k": "throttled_after", "v": "1615"}
+{"k": "restarts_after", "v": "0"}
+{"k": "node_mem_hold_mib", "v": "2063"}
+{"k": "restore_values", "v": "first passing poll 2026-12-05T18:09:35.992Z: availability_5m=1.0 p99_5m=0.02459365316560866 ApiDown_active=False -> inside budget; confirmed by a second poll >= 10 s later"}
+{"k": "win_s", "v": "563"}
+{"k": "win_5xx", "v": "19.59375"}
+{"k": "win_total", "v": "2683.2696133333334"}
+{"k": "alerts_cleared", "v": "all Api* alerts cleared 1 s after the restore mark"}
+{"k": "budget_after", "v": "-16.014779163652555"}
+{"k": "load_rps_after", "v": "5.622222222222222"}
+{"k": "node_mem_end_mib", "v": "2087"}

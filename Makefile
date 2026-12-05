@@ -76,16 +76,18 @@ check-images: image-v1 image-v2
 # Order: Kyverno + policies first, then build/push/SIGN the api image and deploy it BY DIGEST. A rebuild
 # that changes the digest would otherwise leave the tag pointing at an unsigned image and every new pod would be denied.
 # deploy/api.yaml keeps the tag; the digest is substituted at apply time and never committed.
-.PHONY: up down smoke
+#
+# WHICH IMAGE: API_VERSION = v1 (deliberately vulnerable, the pre-incident state) or v2 (the fix). Default: the
+# content of the gitignored `.api-version` written by scripts/recover.sh, else v1. So after a recovery a plain
+# `make up` KEEPS v2 instead of silently reverting the fix. Back to the vulnerable pre-incident state for a repeat
+# demo: `make incident-reset`. One-off override: `make up API_VERSION=v1`.
+API_VERSION ?= $(shell cat .api-version 2>/dev/null || echo v1)
 
-up: cluster image-v1 kyverno policies
-	set -e; \
-	out=$$(docker push $(REGISTRY)/api:v1); echo "$$out" | tail -n1; \
-	digest=$$(echo "$$out" | sed -n 's/.*digest: \(sha256:[0-9a-f]\{64\}\).*/\1/p' | tail -n1); \
-	[ -n "$$digest" ] || { echo "no digest in docker push output" >&2; exit 1; }; \
-	if cosign verify --key policies/cosign.pub --insecure-ignore-tlog=true $(REGISTRY)/api@$$digest >/dev/null 2>&1; then \
-	  echo "api@$$digest already signed"; else $(MAKE) --no-print-directory sign IMAGE=$(REGISTRY)/api@$$digest; fi; \
-	echo "$$digest" > .api-digest
+.PHONY: up down smoke api-push api-apply incident-reset
+
+up: cluster image-$(API_VERSION) kyverno policies
+	@echo "make up: deploying api image $(API_VERSION)"
+	$(MAKE) --no-print-directory api-push API_VERSION=$(API_VERSION)
 	kubectl create namespace lab --dry-run=client -o yaml | kubectl apply -f -
 	set -e; \
 	pw=$$(kubectl -n lab get secret db -o jsonpath='{.data.password}' 2>/dev/null | base64 -d || true); \
@@ -95,12 +97,34 @@ up: cluster image-v1 kyverno policies
 	touch .env; { grep -v '^DB_PASSWORD=' .env || true; echo "DB_PASSWORD=$$pw"; } > .env.new; mv .env.new .env; chmod 600 .env
 	kubectl apply -f deploy/postgres.yaml
 	kubectl -n lab rollout status deploy/postgres --timeout=180s
+	$(MAKE) --no-print-directory api-apply
+	$(MAKE) --no-print-directory netpol
+
+# Push $(API_VERSION) to the local registry, sign the pushed digest unless it already verifies, remember it in .api-digest.
+api-push:
+	@case "$(API_VERSION)" in v1|v2) ;; *) echo "API_VERSION must be v1 or v2, got '$(API_VERSION)'" >&2; exit 2;; esac
+	set -e; \
+	out=$$(docker push $(REGISTRY)/api:$(API_VERSION)); echo "$$out" | tail -n1; \
+	digest=$$(echo "$$out" | sed -n 's/.*digest: \(sha256:[0-9a-f]\{64\}\).*/\1/p' | tail -n1); \
+	[ -n "$$digest" ] || { echo "no digest in docker push output" >&2; exit 1; }; \
+	if cosign verify --key policies/cosign.pub --insecure-ignore-tlog=true $(REGISTRY)/api@$$digest >/dev/null 2>&1; then \
+	  echo "api@$$digest already signed"; else $(MAKE) --no-print-directory sign IMAGE=$(REGISTRY)/api@$$digest; fi; \
+	echo "$$digest" > .api-digest
+
+# Apply deploy/api.yaml with the digest from .api-digest (never a tag) and wait for the rollout.
+api-apply:
 	set -e; digest=$$(cat .api-digest); tmp=$$(mktemp); trap 'rm -f $$tmp' EXIT; \
 	sed "s#image: kind-registry:5000/api:[^ ]*#image: kind-registry:5000/api@$$digest#" deploy/api.yaml > $$tmp; \
 	grep -q 'image: kind-registry:5000/api@sha256:' $$tmp || { echo "rendered api manifest has no digest image; refusing to apply a tag" >&2; exit 1; }; \
 	kubectl apply -f $$tmp
 	kubectl -n lab rollout status deploy/api --timeout=180s
-	$(MAKE) --no-print-directory netpol
+
+# Back to the pre-incident state for a repeat demo: the vulnerable v1 image, same cluster, same (already rotated)
+# DB password. The password is NOT reset: it is rotated by every run, and what the next run rotates away from is
+# simply whatever is current. Forget `.api-version`, then `make up` with v1 (re-signs nothing new: v1 is already signed).
+incident-reset:
+	rm -f .api-version
+	$(MAKE) up API_VERSION=v1
 
 # Default-deny plus the explicit allows for namespace lab. Applied by `make up` only AFTER the app is Ready, so a
 # fresh cluster ends in the same state as a running one. Idempotent. `make attack` removes and re-applies it in stage 3.
@@ -180,7 +204,7 @@ events:
 # Stages 1 to 3 against the lab's own API. make attack RUN=t1 ; the run id names evidence/<RUN>/.
 # selfcheck is pure Python (no cluster) and is a CI gate: MTTD/MTTR arithmetic and its failure modes.
 RUN ?=
-.PHONY: attack selfcheck
+.PHONY: attack selfcheck incident
 
 attack:
 	@[ -n "$(RUN)" ] || { echo "usage: make attack RUN=<id>" >&2; exit 2; }
@@ -189,6 +213,16 @@ attack:
 
 selfcheck:
 	python3 scripts/timeline.py --selfcheck
+	python3 scripts/incident_report.py --selfcheck
+
+# The whole incident (Task 12), about 25 minutes: steady load, stages 1 to 3, CPU burn, wait for the alerts, recover
+# (v2 by signed digest, DB credential rotation, old sessions terminated), wait until the SLO is back inside budget,
+# evidence/<RUN>/summary.md. Needs the pre-incident state (v1): after a run use `make incident-reset` first.
+incident:
+	@[ -n "$(RUN)" ] || { echo "usage: make incident RUN=<id>" >&2; exit 2; }
+	python3 scripts/timeline.py --selfcheck
+	python3 scripts/incident_report.py --selfcheck
+	bash scripts/incident.sh $(RUN)
 
 # SLO rules + dashboards (Task 11). Chart versions and the Prometheus image digest come from tools.env.
 # test-slo runs promtool from the SAME pinned Prometheus image the server runs (no host install): the rules are
