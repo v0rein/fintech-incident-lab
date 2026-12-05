@@ -3,7 +3,9 @@
 
   timeline.py mark <run> <stage> <event> [--at ISO]
                                                 append {"t","stage","event"} to evidence/<run>/timeline.jsonl, print t
-                                                (--at: an earlier observed time, e.g. the poll that saw the SLO recover)
+                                                (--at writes a PAST timestamp. Its only use is the back-dated `restore`
+                                                mark: scripts/incident.sh confirms the SLO on a second poll and records the
+                                                time of the first. It refuses a future time.)
   timeline.py report <run> [--require-detected] MTTD / MTTR in seconds from evidence/<run>/{timeline,falco}.jsonl;
                                                 with the flag, exit 1 when nothing was detected
   timeline.py first-alert <run>                 the counted alert with the earliest EVENT time (not log order)

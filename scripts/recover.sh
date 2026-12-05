@@ -42,6 +42,10 @@ cleanup() {
   # the simulated attacker's pgpass is removed inside the pod right after it connects; make sure no file is left
   kubectl -n lab exec deploy/postgres -- sh -c 'rm -f /tmp/pgpass.* /tmp/atk.out' >/dev/null 2>&1 || true
   [ "$rc" -eq 0 ] || echo "recover FAIL (exit $rc): no contain-done mark was written; see $raw" >&2
+  if [ "$rc" -ne 0 ] && grep -q '"event": "rotated"' "$ev/timeline.jsonl" 2>/dev/null && ! grep -q '"event": "secret-patched"' "$ev/timeline.jsonl" 2>/dev/null; then
+    echo "recover: the role password WAS rotated but the Secret db was not patched. The new password is in $root/.env.new (mode 600) if it was written before the stop:" >&2
+    echo "         copy it into .env (DB_PASSWORD=...) and into Secret db, then restart the api pods. Do NOT run 'make up' first: it reads the OLD Secret and would restore the old password." >&2
+  fi
   exit "$rc"
 }
 trap cleanup EXIT
@@ -106,6 +110,9 @@ ok "$n_old_pod live session(s) belong to the compromised pod"
 
 # ---------------------------------------------------------------- 3. rotate (no Postgres restart)
 say "== 3 rotate the role password with ALTER ROLE (Postgres is not restarted)"
+# Persist the new password BEFORE the role changes: an interrupt after ALTER ROLE must not leave the only copy in a temp
+# file that the cleanup shreds. .env.new is mode 600, gitignored (`.env.*`), and removed once .env and Secret db hold it.
+printf 'DB_PASSWORD=%s\n' "$(cat "$tmp/new")" >"$root/.env.new"; chmod 600 "$root/.env.new"
 printf "ALTER ROLE lab PASSWORD '%s';\n" "$(cat "$tmp/new")" >"$tmp/alter.sql"
 kubectl -n lab exec -i deploy/postgres -- psql -U lab -d lab -X -q -v ON_ERROR_STOP=1 <"$tmp/alter.sql" >>"$raw" 2>&1 || die "ALTER ROLE"
 t_rot=$(date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -115,7 +122,7 @@ ok "ALTER ROLE executed at $t_rot"
 # ---------------------------------------------------------------- 4. Secret and .env, new password only from here on
 say "== 4 Secret db and .env"
 touch .env
-{ grep -v '^DB_PASSWORD=' .env || true; printf 'DB_PASSWORD=%s\n' "$(cat "$tmp/new")"; } >.env.new; mv .env.new .env; chmod 600 .env
+{ grep -v '^DB_PASSWORD=' .env || true; printf 'DB_PASSWORD=%s\n' "$(cat "$tmp/new")"; } >"$tmp/env.merged"; cat "$tmp/env.merged" >.env; chmod 600 .env
 sed -n 's/^DB_PASSWORD=//p' .env | tail -n1 | tr -d '\n' | cmp -s - "$tmp/new" || die ".env does not hold the new password"
 ok ".env rewritten with the new DB_PASSWORD (mode 600, value not shown)"
 for i in 1 2 3; do
@@ -129,6 +136,7 @@ sleep 2
 t_secret=$(date +%s)
 ok "Secret db patched: resourceVersion $rv_before -> $rv_after (value equals .env, not the old one)"
 mark secret-patched
+rm -f "$root/.env.new"   # .env and Secret db both hold the new password now
 
 # ---------------------------------------------------------------- 5. cut the old sessions
 say "== 5 terminate every session of the role"
@@ -162,7 +170,7 @@ n=$(pgas "$tmp/new" lab-proof-new "select 1") || die "the NEW password does not 
 [ "$n" = 1 ] || die "new password login returned '$n'"
 ok "new password: login ok"
 fails=$(kubectl -n lab logs deploy/postgres --since-time="$t_rot" 2>/dev/null | grep -c 'password authentication failed' || true)
-say "   info Postgres logged $fails failed password attempt(s) since the rotation (one is the check above; others are the old pod reconnecting with the old password)"
+say "   info Postgres logged $fails failed password attempt(s) since the rotation (one is the check above; the Postgres log carries no client address, so the rest cannot be attributed: the count and timing are CONSISTENT with the old pod's pool reconnecting with the old password until the old pod was removed, which is an inference)"
 
 # ---------------------------------------------------------------- 6. deploy v2 by signed digest
 say "== 6 deploy v2 by digest"

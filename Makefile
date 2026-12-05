@@ -101,15 +101,20 @@ up: cluster image-$(API_VERSION) kyverno policies
 	$(MAKE) --no-print-directory netpol
 
 # Push $(API_VERSION) to the local registry, sign the pushed digest unless it already verifies, remember it in .api-digest.
+# Two recipe lines after the check, on purpose. GNU make executes a recipe line that contains $(MAKE) EVEN UNDER `make -n`, so
+# the line with $(MAKE) (the signing one) has no side effect of its own: it only reads .api-digest and verifies. The push and
+# the write of .api-digest are in a line WITHOUT $(MAKE), which `make -n` only prints. (Before the split, `make -n up` ran the
+# whole logical line and overwrote .api-digest with an empty digest.)
 api-push:
 	@case "$(API_VERSION)" in v1|v2) ;; *) echo "API_VERSION must be v1 or v2, got '$(API_VERSION)'" >&2; exit 2;; esac
 	set -e; \
 	out=$$(docker push $(REGISTRY)/api:$(API_VERSION)); echo "$$out" | tail -n1; \
 	digest=$$(echo "$$out" | sed -n 's/.*digest: \(sha256:[0-9a-f]\{64\}\).*/\1/p' | tail -n1); \
 	[ -n "$$digest" ] || { echo "no digest in docker push output" >&2; exit 1; }; \
-	if cosign verify --key policies/cosign.pub --insecure-ignore-tlog=true $(REGISTRY)/api@$$digest >/dev/null 2>&1; then \
-	  echo "api@$$digest already signed"; else $(MAKE) --no-print-directory sign IMAGE=$(REGISTRY)/api@$$digest; fi; \
 	echo "$$digest" > .api-digest
+	set -e; digest=$$(cat .api-digest); \
+	if cosign verify --key policies/cosign.pub --insecure-ignore-tlog=true $(REGISTRY)/api@$$digest >/dev/null 2>&1; then \
+	  echo "api@$$digest already signed"; else $(MAKE) --no-print-directory sign IMAGE=$(REGISTRY)/api@$$digest; fi
 
 # Apply deploy/api.yaml with the digest from .api-digest (never a tag) and wait for the rollout.
 api-apply:
@@ -132,7 +137,10 @@ incident-reset:
 netpol:
 	kubectl apply -f deploy/networkpolicy.yaml
 
+# `down` also forgets .api-version: a new cluster starts from the vulnerable v1 again (otherwise `make down && make up`
+# would deploy v2 and `make attack` stage 1 would fail against it).
 down: cluster-down
+	rm -f .api-version
 
 smoke:
 	bash scripts/smoke.sh
