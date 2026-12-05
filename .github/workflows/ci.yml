@@ -71,7 +71,7 @@ jobs:
         run: make lint-falco
 
   timeline-selfcheck:
-    name: selfcheck (MTTD/MTTR arithmetic and the incident summary renderer, pure Python)
+    name: selfcheck (MTTD/MTTR arithmetic, the incident summary renderer and document links, pure Python)
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:

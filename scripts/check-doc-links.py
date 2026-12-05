@@ -37,7 +37,29 @@ def candidates(text):
             yield "path", t
 
 
-def check(path, root=ROOT):
+def tracked(root):
+    """Set of repo-relative paths git tracks, or None when this is not a git checkout (then fall back to the disk).
+
+    CI sees a clean checkout, so a document that points at an untracked or gitignored file (evidence/r1/raw/ is the
+    usual one) would pass here and fail there. Asking git for the answer makes both agree.
+    """
+    import subprocess
+    try:
+        out = subprocess.run(["git", "-C", root, "ls-files", "-z"], capture_output=True, check=True, timeout=30).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return {p for p in out.decode("utf-8", "replace").split("\0") if p}
+
+
+def exists(full, root, files):
+    """True if full is a tracked file, or a directory containing a tracked file; plain disk check without git."""
+    if files is None:
+        return os.path.exists(full)
+    rel = os.path.relpath(os.path.normpath(full), root).replace(os.sep, "/")
+    return rel in files or any(f.startswith(rel.rstrip("/") + "/") for f in files)
+
+
+def check(path, root=ROOT, files=None):
     """Return a list of problems for one markdown file."""
     full = os.path.join(root, path)
     if not os.path.isfile(full):
@@ -51,7 +73,7 @@ def check(path, root=ROOT):
             continue
         # links are relative to the document; backticked repo paths are relative to the repo root.
         options = [os.path.join(base, t)] if kind == "link" else [os.path.join(root, t), os.path.join(base, t)]
-        if not any(os.path.exists(o) for o in options):
+        if not any(exists(o, root, files) for o in options):
             bad.append(f"{path}: {kind} {t!r} does not exist")
     return bad
 
@@ -76,6 +98,19 @@ def _selfcheck():
         assert any("gone.md" in g for g in got) and any("nope.json" in g for g in got), got
         assert any("missing.sh" in g for g in got), got
         assert check("docs/absent.md", d) == ["docs/absent.md: the document itself does not exist"]
+        # a file that exists on disk but is NOT tracked by git must fail (CI sees only tracked files)
+        import subprocess
+        subprocess.run(["git", "-C", d, "init", "-q"], check=True)
+        subprocess.run(["git", "-C", d, "add", "evidence/r1/summary.md", "Makefile", "docs/other.md"], check=True)
+        with open(os.path.join(d, "evidence", "r1", "untracked.txt"), "w", encoding="utf-8") as fh:
+            fh.write("x\n")
+        with open(os.path.join(d, "docs", "ut.md"), "w", encoding="utf-8") as fh:
+            fh.write("See `evidence/r1/untracked.txt` and `evidence/r1/summary.md`.\n")
+        gf = tracked(d)
+        assert gf is not None and "evidence/r1/summary.md" in gf and "evidence/r1/untracked.txt" not in gf, gf
+        got = check("docs/ut.md", d, gf)
+        assert len(got) == 1 and "untracked.txt" in got[0], got
+        assert check("docs/ut.md", d, None) == [], "without git the disk is the source of truth"
         # a bare name with no directory is not guessed at: it is not checked as a repo path
         with open(os.path.join(d, "docs", "bare.md"), "w", encoding="utf-8") as fh:
             fh.write("The file `summary.md` is in the run directory.\n")
@@ -87,14 +122,15 @@ def main(argv):
     if "--selfcheck" in argv:
         _selfcheck()
         return 0
-    files = [a for a in argv[1:] if not a.startswith("-")] or DEFAULT
+    docs = [a for a in argv[1:] if not a.startswith("-")] or DEFAULT
     problems = []
-    for f in files:
-        problems += check(f)
+    git_files = tracked(ROOT)
+    for f in docs:
+        problems += check(f, ROOT, git_files)
     for p in problems:
         print("FAIL " + p)
     if not problems:
-        print("check-doc-links ok: %d document(s)" % len(files))
+        print("check-doc-links ok: %d document(s)" % len(docs))
     return 1 if problems else 0
 
 
