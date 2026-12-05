@@ -1,8 +1,8 @@
 # Azure half of stage 4 (Terraform)
 
 > **NOT APPLIED. NOT PROVEN.** This was written and statically checked only (`fmt`, `validate`, Checkov). It has never been
-> planned or applied against any Azure subscription, because the author's university tenant blocks the tooling needed to
-> apply it (see "Why it was never applied"). Nothing in this directory is evidence that stage 4 works on Azure.
+> planned or applied against any Azure subscription, because the author could not apply cloud infrastructure from the
+> account that was available (see "Why it was never applied"). Nothing in this directory is evidence that stage 4 works on Azure.
 
 ## What a reviewer can and cannot conclude
 
@@ -25,15 +25,15 @@ Cannot conclude (all of this is UNPROVEN):
 
 ## Why it was never applied
 
-The author's Azure for Students subscription belongs to the university directory. That tenant:
+The account available to the author is managed by a third party and does not allow the command-line tooling that applying
+this needs. Only the browser console was usable, which cannot run Terraform. No attempt was made to get around those
+restrictions: they are someone else's access controls, and bypassing them would undercut a security portfolio.
+Remaining ways to prove it: an Azure account the author controls, or another machine or identity that the restrictions admit.
 
-- blocks sign-in with the Azure CLI through a Conditional Access policy (AADSTS error 53003, an unregistered device), and
-- has Cloud Shell disabled.
-
-Only the browser portal works, which cannot run Terraform. No attempt was made to get around the policy (borrowing another
-client id, faking a device): it is an administrator's control, and bypassing it would undercut a security portfolio.
-Remaining ways to prove it: an Azure account in a personal tenant, or another machine that the Conditional Access policy admits.
-The AWS counterpart in `secure-batch-pipeline/terraform` is in the same state (written, checked statically, never applied).
+How this relates to the rest of the repo: stage 4 of the lab (an attacker uses cloud credentials found in the pod) was first
+designed against AWS, and the AWS counterpart in `secure-batch-pipeline/terraform` is in the same state (written, checked
+statically, never applied). The AWS account never became usable, so the same idea was re-expressed here for Azure. Neither
+version has been applied, and the main README lists stage 4 as not proven.
 
 ## Intended story
 
