@@ -251,3 +251,23 @@ test-slo:
 
 monitoring:
 	bash scripts/monitoring.sh
+
+# Azure half of stage 4 (Task 13): written and statically checked only, NEVER applied (terraform/azure/README.md).
+# Same pins as secure-batch-pipeline. No Azure credentials involved: init -backend=false only downloads the provider.
+# -lockfile=readonly fails if .terraform.lock.hcl and versions.tf disagree. Checkov must print a terraform section, or
+# it may have scanned nothing. A finding fails the target; accepted ones are inline `checkov:skip` comments with a reason.
+TF_IMAGE := hashicorp/terraform:1.17.2@sha256:6e9c1e647c31a960dc9b59e13272f9111d90010c10b717f77ffb324767660475
+CHECKOV_IMAGE := bridgecrew/checkov:3.4.5@sha256:122602cf32cc72286155d39f1f234b7b594818f7b8d7fdf490701620e521368b
+TF_AZURE := docker run --rm -v $(CURDIR)/terraform/azure:/w -w /w $(TF_IMAGE)
+
+.PHONY: tf-azure-check
+
+tf-azure-check:
+	$(TF_AZURE) fmt -check -recursive
+	$(TF_AZURE) init -backend=false -input=false -lockfile=readonly
+	$(TF_AZURE) validate
+	set -e; tmp=$$(mktemp); trap 'rm -f $$tmp' EXIT; rc=0; \
+	docker run --rm -e CKV_SKIP_PACKAGE_UPDATE_CHECK=True -v $(CURDIR):/w:ro -w /w $(CHECKOV_IMAGE) -d terraform/azure --framework terraform --compact --quiet > $$tmp || rc=$$?; \
+	cat $$tmp; \
+	grep -q '^terraform scan results' $$tmp || { echo "checkov terraform framework did not run" >&2; exit 1; }; \
+	exit $$rc

@@ -131,6 +131,19 @@ jobs:
       - name: Build both targets (no push) and assert v2 has no shell and no unsafe command string, v1 has both
         run: make check-images
 
+  terraform-azure:
+    name: terraform-azure (fmt, validate, checkov)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: fmt, init -backend=false, validate, Checkov (pinned images, no Azure credentials; the config was never applied)
+        run: make tf-azure-check
+
   govulncheck:
     name: govulncheck (module + stdlib of the pinned Go image)
     runs-on: ubuntu-24.04
@@ -157,7 +170,7 @@ jobs:
     timeout-minutes: 5
     permissions: {}
     if: always()
-    needs: [go-test, policy-test, falco-lint, timeline-selfcheck, slo-test, gitleaks, image-build, govulncheck]
+    needs: [go-test, policy-test, falco-lint, timeline-selfcheck, slo-test, gitleaks, image-build, govulncheck, terraform-azure]
     env:
       RESULTS: ${{ toJSON(needs) }}
     steps:
