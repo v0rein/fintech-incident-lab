@@ -222,6 +222,8 @@ attack:
 selfcheck:
 	python3 scripts/timeline.py --selfcheck
 	python3 scripts/incident_report.py --selfcheck
+	python3 scripts/check-doc-links.py --selfcheck
+	python3 scripts/check-doc-links.py
 
 # The whole incident (Task 12), about 25 minutes: steady load, stages 1 to 3, CPU burn, wait for the alerts, recover
 # (v2 by signed digest, DB credential rotation, old sessions terminated), wait until the SLO is back inside budget,
