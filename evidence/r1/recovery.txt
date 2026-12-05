@@ -20,7 +20,7 @@ role sessions before rotation (pid|client|application): 171755|10.244.0.49|- 171
 == 5b the old password is rejected, the new one works (TCP login, scram)
    ok   old password: FATAL password authentication failed for user "lab"
    ok   new password: login ok
-   info Postgres logged 23 failed password attempt(s) since the rotation (one is the check above; others are the old pod reconnecting with the old password)
+   info Postgres logged 23 failed password attempt(s) since the rotation (one is the check above; the Postgres log carries no client address, so the rest cannot be attributed: the count and timing are CONSISTENT with the old pod's pool reconnecting with the old password until the old pod was removed at 18:04:48, which is an inference)
 == 6 deploy v2 by digest
    ok   old pod(s) gone: api-<rs>-2phwn 
 == 7 verify

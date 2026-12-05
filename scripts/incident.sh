@@ -107,7 +107,7 @@ kubectl -n lab port-forward svc/api :8080 >"$tmp/pf.log" 2>&1 & pf=$!
 port=; for _ in $(seq 30); do port=$(sed -n 's/^Forwarding from 127\.0\.0\.1:\([0-9]*\) ->.*/\1/p' "$tmp/pf.log" | head -n1); [ -z "$port" ] || break; sleep 1; done
 [ -n "$port" ] || { kill "$pf" 2>/dev/null; die "port-forward for the burn"; }
 loopcmd="for i in $(seq -s ' ' "$BURNERS"); do setsid timeout $burn_secs yes >/dev/null 2>&1 </dev/null & done"
-mark burn-start
+mark burn-start; burn_t0=$SECONDS
 curl -sS --max-time 25 -H 'Content-Type: application/json' -d "{\"host\":\"localhost; $loopcmd\"}" "http://127.0.0.1:$port/diag" >"$ev/raw/burn-response.json" 2>"$ev/raw/burn-curl.err"
 kill "$pf" 2>/dev/null
 sleep 3
@@ -119,7 +119,8 @@ fact burners "$BURNERS"; fact burn_secs "$burn_secs"; fact burners_seen "$seen"
 
 # ---------------------------------------------------------------- 4b. hold until the latency alert fires
 log "== 4b hold the burn until ApiLatencyBudgetBurn fires (max $HOLD_MAX s)"
-t0=$SECONDS; held=; am_seen=
+# t0 is the burn-start mark: the injection request, the burner count and the facts above all happen after it and are part of "time since the burn started".
+t0=$burn_t0; held=; am_seen=
 while [ $((SECONDS - t0)) -lt "$HOLD_MAX" ]; do
   a=$(python3 "$IR" alerts 2>/dev/null)
   if [ -z "$held" ] && grep -q '^ApiLatencyBudgetBurn firing' <<<"$a"; then
@@ -145,7 +146,16 @@ mark hold-end
 # ---------------------------------------------------------------- 5. contain
 log "== 5 contain (scripts/recover.sh)"
 bash scripts/recover.sh "$run" 2>&1 | sed 's/^/   | /' || true
-grep -q '"event": "contain-done"' "$ev/timeline.jsonl" || die "recover.sh failed (see evidence/$run/raw/recover.log, evidence/$run/recovery.txt)"
+if ! grep -q '"event": "contain-done"' "$ev/timeline.jsonl"; then
+  if grep -q '"event": "rotated"' "$ev/timeline.jsonl"; then
+    echo "incident: recover.sh stopped AFTER the DB password was rotated. The role holds the new password. If .env.new exists it holds that password (mode 600): move it over .env." >&2
+    if ! grep -q '"event": "secret-patched"' "$ev/timeline.jsonl"; then
+      echo "incident: the Secret db was NOT patched. A plain 'make up' reads the OLD Secret first and would write the old password back to .env: patch the Secret from .env first (kubectl -n lab create secret generic db --from-literal ... is NOT safe, use the file form in recover.sh step 4), then 'make up'." >&2
+    fi
+    echo "incident: then 'make incident-reset' returns to v1 (the password stays whatever .env holds)." >&2
+  fi
+  die "recover.sh failed (see evidence/$run/raw/recover.log, evidence/$run/recovery.txt)"
+fi
 [ "$(cat .api-version 2>/dev/null)" = v2 ] || die ".api-version is not v2 after recovery"
 
 # ---------------------------------------------------------------- 6. SLO back inside budget

@@ -7,7 +7,7 @@
 {"k": "burners", "v": "16"}
 {"k": "burn_secs", "v": "780"}
 {"k": "burners_seen", "v": "16"}
-{"k": "hold_result", "v": "ApiLatencyBudgetBurn firing in Prometheus after 146 s of burn; Alertmanager active: 1"}
+{"k": "hold_result", "v": "ApiLatencyBudgetBurn firing in Prometheus about 151 s after the burn-start mark (first sampler poll that saw firing: 18:04:03.604Z, burn-start 18:01:32.157Z; accurate to the ~5 s poll plus the 15 s rule evaluation); Alertmanager active: yes"}
 {"k": "hold_max", "v": "600"}
 {"k": "throttled_after", "v": "1615"}
 {"k": "restarts_after", "v": "0"}
