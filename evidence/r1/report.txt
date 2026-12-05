@@ -1,0 +1,6 @@
+MTTD: 0.018 s
+MTTR: 550.287 s
+detect-to-contain: 230.886 s
+containment: 42.938 s
+sidekick receipt - event time (first alert): 0.001 s
+caveat: event-time basis, same-VM clock, single run, excludes the warm-up canary, alert delivery and human response

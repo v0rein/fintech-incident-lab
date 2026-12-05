@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Incident timeline: `mark` appends events, `report` computes MTTD and MTTR. Stdlib only.
 
-  timeline.py mark <run> <stage> <event>        append {"t","stage","event"} to evidence/<run>/timeline.jsonl, print t
+  timeline.py mark <run> <stage> <event> [--at ISO]
+                                                append {"t","stage","event"} to evidence/<run>/timeline.jsonl, print t
+                                                (--at: an earlier observed time, e.g. the poll that saw the SLO recover)
   timeline.py report <run> [--require-detected] MTTD / MTTR in seconds from evidence/<run>/{timeline,falco}.jsonl;
                                                 with the flag, exit 1 when nothing was detected
   timeline.py first-alert <run>                 the counted alert with the earliest EVENT time (not log order)
@@ -9,7 +11,13 @@
 
 MTTD = FIRST lab-rule Falco alert at or after the stage-1 start mark, minus that mark. The lab rules fire once per
 spawned process, so one attack gives several alerts; an alert before the start (warm-up canary, an earlier run)
-never counts. MTTR = the `restore` mark (any stage; Task 12 writes it) minus the stage-1 start.
+never counts. MTTR = the `restore` mark (any stage; scripts/incident.sh writes it) minus the stage-1 start.
+`restore` is written only when ALL hold: the API serves from the fixed v2 image with the rotated credential
+(`contain-done`, written by scripts/recover.sh after its checks) AND the SLO query (p99 of POST /transfers <= 500 ms,
+5xx ratio inside the 0.5% budget) is back inside budget on a sample taken after `contain-done`. It is therefore
+NOT the moment the attacker was shut out (that is `contain-done`), and it carries the 5 min rate window of the SLO.
+Also reported when their marks exist: detect-to-contain = `contain-start` minus the first counted alert (event time;
+includes any deliberate hold of the scripted responder) and containment = `contain-done` minus `contain-start`.
 
 What MTTD is NOT: it is the gap between "injection request sent" and the kernel event time of the injected shell's
 execve, taken on one VM clock. A sensor-latency floor, not attacker dwell time, not time-to-human, not Telegram
@@ -68,7 +76,7 @@ def compute(timeline_lines, falco_lines):
     tl, skipped = read_jsonl(timeline_lines)
     fa, bad = read_jsonl(falco_lines)
     skipped += bad
-    start, restore = None, None
+    start, restore, c0, c1 = None, None, None, None
     for o, _ in tl:
         try:
             t, stage, ev = parse_t(o["t"]), int(o["stage"]), o["event"]
@@ -79,6 +87,10 @@ def compute(timeline_lines, falco_lines):
             start = t if start is None else min(start, t)
         elif ev == "restore":
             restore = t if restore is None else max(restore, t)
+        elif ev == "contain-start":
+            c0 = t if c0 is None else min(c0, t)
+        elif ev == "contain-done":
+            c1 = t if c1 is None else max(c1, t)
     alerts = []  # (event time, receipt time or None, original line)
     for o, line in fa:
         try:
@@ -93,7 +105,8 @@ def compute(timeline_lines, falco_lines):
         except (KeyError, TypeError, ValueError, AttributeError):
             recv = None
         alerts.append((t, recv, line))
-    r = {"start": start, "mttd": None, "mttr": None, "skipped": skipped, "first": None, "delta": None, "max_skew": None}
+    r = {"start": start, "mttd": None, "mttr": None, "skipped": skipped, "first": None, "delta": None, "max_skew": None,
+         "first_t": None, "d2c": None, "contain": None, "restore": restore, "contain_start": c0, "contain_done": c1}
     if start is None:
         return r
     hits = [a for a in alerts if a[0] >= start]
@@ -101,12 +114,17 @@ def compute(timeline_lines, falco_lines):
         t, recv, line = min(hits, key=lambda a: a[0])
         r["mttd"] = (t - start).total_seconds()
         r["first"] = line
+        r["first_t"] = t
+        if c0 is not None:
+            r["d2c"] = (c0 - t).total_seconds()
         if recv is not None:
             r["delta"] = (recv - t).total_seconds()
         skews = [abs((a[1] - a[0]).total_seconds()) for a in hits if a[1] is not None]
         r["max_skew"] = max(skews) if skews else None
     if restore is not None and restore >= start:
         r["mttr"] = (restore - start).total_seconds()
+    if c0 is not None and c1 is not None and c1 >= c0:
+        r["contain"] = (c1 - c0).total_seconds()
     return r
 
 
@@ -139,6 +157,9 @@ def report(run, root=ROOT, require_detected=False):
         return 2
     print("MTTD: " + fmt(r["mttd"], "not detected"))
     print("MTTR: " + fmt(r["mttr"], "not restored"))
+    if r["contain_start"] is not None:
+        print("detect-to-contain: " + fmt(r["d2c"], "n/a (not detected)"))
+        print("containment: " + fmt(r["contain"], "not finished"))
     print("sidekick receipt - event time (first alert): " + fmt(r["delta"], "n/a"))
     if r["max_skew"] is not None and r["max_skew"] > MAX_SKEW:
         print("WARN: receipt and event time differ by %.3f s (> %.0f s): Falco event time may have drifted from the "
@@ -158,12 +179,20 @@ def first_alert(run, root=ROOT):
     return compute(tl, fa)["first"]
 
 
-def mark(run, stage, event, root=ROOT):
+def mark(run, stage, event, root=ROOT, at=None):
     if not RUN_RE.match(run):
         sys.exit("mark: bad run id %r" % run)
     if not re.fullmatch(r"[0-9]+", stage):
         sys.exit("mark: stage must be an integer, got %r" % stage)
-    t = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+    when = datetime.now(timezone.utc)
+    if at is not None:
+        try:
+            when = parse_t(at)
+        except ValueError:
+            sys.exit("mark: bad --at time %r" % at)
+        if when > datetime.now(timezone.utc):
+            sys.exit("mark: --at is in the future")
+    t = when.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
     d = os.path.join(root, run)
     os.makedirs(d, exist_ok=True)
     with open(os.path.join(d, "timeline.jsonl"), "a", encoding="utf-8") as f:
@@ -213,6 +242,16 @@ def selfcheck():
                 ["garbage", '{"rule":"Lab API x"}', '{"time":"bad","rule":"Lab API x"}', A("2026-12-04T10:00:08Z")])
     assert r["mttd"] == 8.0 and r["mttr"] == 95.0 and r["skipped"] == 6, r
 
+    # detect-to-contain and containment: alert at +12 s, contain 10:01:00 to 10:01:20.5
+    c0 = '{"t": "2026-12-04T10:01:00.000Z", "stage": 5, "event": "contain-start"}'
+    c1 = '{"t": "2026-12-04T10:01:20.500Z", "stage": 5, "event": "contain-done"}'
+    r = compute(tl + [c0, c1], [A("2026-12-04T10:00:12.000Z")])
+    assert r["d2c"] == 48.0 and r["contain"] == 20.5 and r["mttr"] == 95.0, r
+    r = compute(tl + [c0], [A("2026-12-04T10:00:12.000Z")])
+    assert r["d2c"] == 48.0 and r["contain"] is None, r
+    r = compute(tl + [c0, c1], [])
+    assert r["d2c"] is None and r["contain"] == 20.5, r
+
     # no start mark at all
     assert compute([mid], [A("2026-12-04T10:00:08Z")])["start"] is None
 
@@ -229,6 +268,14 @@ def selfcheck():
             o = json.loads(f.read())
         assert set(o) == {"t", "stage", "event"} and o["t"] == t and o["stage"] == 1, o
         parse_t(o["t"])
+        # --at records the observed time, not now; a future or malformed time is refused
+        assert mark("run1", "5", "restore", root=tmp, at="2026-12-04T10:01:35.250Z") == "2026-12-04T10:01:35.250Z"
+        for bad in ("nope", "2999-01-01T00:00:00Z"):
+            try:
+                mark("run1", "5", "restore", root=tmp, at=bad)
+            except SystemExit:
+                continue
+            raise AssertionError("accepted bad --at %r" % bad)
         for bad in ("../x", "a/b", ""):
             try:
                 mark(bad, "1", "x", root=tmp)
@@ -256,8 +303,12 @@ def selfcheck():
         rc, out, err = run_report("ok")
         assert rc == 0 and "MTTD: 12.000 s\n" in out and "MTTR: 95.000 s\n" in out, (rc, out, err)
         assert "receipt - event time (first alert): 0.006 s\n" in out and "caveat: " + CAVEAT in out, out
-        assert "WARN" not in out, out
+        assert "WARN" not in out and "detect-to-contain" not in out, out
         assert json.loads(first_alert("ok", root=tmp))["time"] == "2026-12-04T10:00:12Z"
+
+        write("contained", tl + [c0, c1], [A("2026-12-04T10:00:12Z")])
+        rc, out, _ = run_report("contained")
+        assert "detect-to-contain: 48.000 s\n" in out and "containment: 20.500 s\n" in out, out
 
         # clock drift is flagged, not silently passed
         write("drift", tl, [A("2026-12-04T10:00:12Z", recv="2026-12-04T10:00:17Z")])
@@ -289,6 +340,9 @@ def main(argv):
         return selfcheck()
     if len(argv) == 5 and argv[1] == "mark":
         print(mark(argv[2], argv[3], argv[4]))
+        return 0
+    if len(argv) == 7 and argv[1] == "mark" and argv[5] == "--at":
+        print(mark(argv[2], argv[3], argv[4], at=argv[6]))
         return 0
     if len(argv) in (3, 4) and argv[1] == "report":
         if not RUN_RE.match(argv[2]) or (len(argv) == 4 and argv[3] != "--require-detected"):

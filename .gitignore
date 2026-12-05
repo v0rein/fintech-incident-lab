@@ -7,3 +7,5 @@
 .impeccable/
 evidence/**/raw/
 .api-digest
+.api-version
+__pycache__/

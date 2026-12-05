@@ -1,0 +1,10 @@
+ok   api image: kind-registry:5000/api@sha256:<digest>
+ok   make up keeps the fix (.api-version): v2
+ok   api pods Ready: api-<rs>-8p2ch ready=true
+ok   postgres untouched (restarts, no recreate): postgres-<rs>-v584z restarts=1 started=2026-12-04T16:52:33Z
+ok   NetworkPolicy objects: 3 objects: api default-deny postgres 
+ok   Falco lab rules loaded: falco-check ok: /etc/falco/rules.d/lab-rules.yaml present in the pod with all 3 lab rules, loaded by Falco
+ok   Kyverno verify-signature ready: ready=true
+ok   Kyverno pod-hardening ready: ready=true
+ok   monitoring targets: api target UP, Prometheus answers
+ok   make smoke: smoke ok
