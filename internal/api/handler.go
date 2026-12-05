@@ -15,6 +15,8 @@ const maxBody = 1 << 20
 
 func New(s store.Store) http.Handler {
 	mux := http.NewServeMux()
+	m := newMetrics()
+	mux.HandleFunc(metricsPattern, m.serve)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
@@ -67,7 +69,7 @@ func New(s store.Store) http.Handler {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
 	mux.HandleFunc("POST /diag", diag) // implementation chosen by build tag
-	return mux
+	return m.middleware(mux)
 }
 
 func decode(w http.ResponseWriter, r *http.Request, v any) bool {

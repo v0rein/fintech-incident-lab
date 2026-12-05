@@ -1,6 +1,6 @@
 # fintech-incident-lab
 
-One incident, end to end, on a laptop: an attacker gets a shell in a small Go money-transfer API running on a kind cluster, and the lab measures what stops, detects and recovers from it. The controls under test are Kyverno admission, Falco runtime detection, NetworkPolicy and an availability SLO. Admission control, runtime detection and the NetworkPolicy stage are built and run; the SLO, recovery and cloud stages are not built yet. See [Proven / not proven](#proven--not-proven).
+One incident, end to end, on a laptop: an attacker gets a shell in a small Go money-transfer API running on a kind cluster, and the lab measures what stops, detects and recovers from it. The controls under test are Kyverno admission, Falco runtime detection, NetworkPolicy and an availability SLO. Admission control, runtime detection, the NetworkPolicy stage and the SLO burn alert are built and run; the scripted recovery and cloud stages are not built yet. See [Proven / not proven](#proven--not-proven).
 
 The app is a Go transfer API with Postgres (accounts, transfers). It ships with one deliberate, labelled weakness: `POST /diag` in the `v1` image runs a shell command built from user input (`internal/api/diag_unsafe.go`, compiled only with `-tags lab_unsafe`). The `v2` image is the fix: a safe resolver, no shell in the image. The lab attacks only its own app, on loopback; there is no exploit tooling beyond that.
 
@@ -12,7 +12,7 @@ The app is a Go transfer API with Postgres (accounts, transfers). It ships with 
 | 2 | Attacker launches their own pod: unsigned image, privileged, root, host mounts | Kyverno admission (`policies/`) | **Proven**, `make demo-admission` |
 | 3 | Attacker reaches other services or sends data out | NetworkPolicy default-deny with explicit allows (`deploy/networkpolicy.yaml`) | **Proven locally**, `make attack RUN=<id>`: the app pod reaches the lab registry before the policy and times out after it; from an in-cluster pod in `lab-client` the API answers `/readyz` 200 and accepts a write, Postgres is unreachable directly, an unrelated namespace is blocked, and both app pods stay Ready (probe traffic survives default-deny). `make smoke` cannot show any of this: port-forward bypasses NetworkPolicy |
 | 4 | Attacker uses cloud credentials found in the pod | Short-lived credentials scoped to one S3 prefix | Pending, AWS half not started |
-| 5 | SRE view: SLO burn, scripted recovery to the fixed `v2` image, credential rotation | Prometheus/Grafana, rollout | Pending |
+| 5 | SRE view: SLO burn, scripted recovery to the fixed `v2` image, credential rotation | Prometheus/Alertmanager/Grafana, rollout | **SLO half proven locally** (`make monitoring`, `make test-slo`): availability 99.5% over 30 days, alert `ApiErrorBudgetBurn` (5xx ratio above the 0.5% budget over 5 min, `for: 2m`). Failure injected by refusing new connections to the lab database: pending after about 38 s, firing about 2 min 36 s after injection (one run, 15 s scrape, 2 min `for`); resolved about 5 min after restore (the 5 min rate window has to drain). Recovery to `v2` and credential rotation: pending (Task 12) |
 | 6 | Blameless postmortem, incident-notice draft, control-to-ISO 27001 table | Docs from the real timeline | Pending |
 
 ## Run phase 1
@@ -43,6 +43,22 @@ make selfcheck                           # MTTD/MTTR arithmetic fixtures, no clu
 
 The script refuses any kube context but `kind-incident-lab`, attacks only this lab's own API, and leaves `deploy/networkpolicy.yaml` applied afterwards. Run ids are single-use. MTTD is the first lab-rule alert (by Falco event time) at or after the stage-1 start mark, so it is a sensor-latency floor and not attacker dwell time, time-to-human or Telegram delivery; `report` prints that caveat, the Sidekick-receipt minus event-time delta, and a WARN if the delta exceeds 1 s (Falco event time can drift after a host sleep). `make attack` exits non-zero if nothing was detected. The run first loops a harmless canary until Falco alerts, so Falco's 5 to 40 s warm-up never lands in the measurement. Without a restore mark (written by the recovery step, not built yet) `report` prints `MTTR: not restored`. Committed per run: Kyverno denial texts, the stage-3 before/after lines (with restart counts, so a pre-existing restart is labelled as such), the Falco alerts (image digests replaced by `<digest>`; `image.txt` holds the signed image reference that ran) and the earliest alert. Only the API has httpGet probes, so only it exercises kubelet-to-pod traffic under default-deny; Postgres probes are `exec`, which a NetworkPolicy cannot affect. `make up` applies the policy at the end (`make netpol`). Raw responses stay in the gitignored `evidence/<run>/raw/`, and the script fails if the DB password or a connection string appears anywhere under `evidence/<run>/`.
 
+## SLO and monitoring (stage 5, first half)
+
+```bash
+make test-slo     # promtool (pinned Prometheus image, no host install): rule syntax + unit tests, offline, a CI gate
+make monitoring   # Prometheus + Alertmanager + Grafana in namespace `monitoring`; fails unless the API and Falcosidekick targets are UP
+kubectl -n monitoring port-forward svc/grafana 3000:80    # user admin, password GRAFANA_ADMIN_PASSWORD in .env
+```
+
+- **Metrics** (`internal/api/metrics.go`, hand-rolled, no client library): `http_requests_total{route,code}`, `http_request_duration_seconds` (a `le="0.5"` bucket is the 500 ms latency threshold), `http_requests_canceled_total{route}`. `route` is the mux pattern (`GET /accounts/{id}`), unmatched paths are one `unmatched` label, so scanners cannot grow cardinality.
+- **What burns the budget:** only 5xx. 409 (insufficient funds) and 422 (invalid) are business outcomes and 400 is a client error. `/healthz`, `/readyz` and `/metrics` are excluded from the ratio, and `/metrics` is never recorded at all. A request whose client disconnected (`context.Canceled`) is moved to its own counter and never reaches the SLO series, even though the handler wrote a 500.
+- **Rules** (`monitoring/rules.yaml`): `slo:availability:ratio_rate5m`, `slo:error_budget_remaining:ratio`, `slo:latency:p99_5m`, alert `ApiErrorBudgetBurn`. No traffic yields no sample, not a page. `monitoring/tests/slo_test.yaml` covers: healthy then ~5% 5xx fires only in the second part and clears; a 30-minute flood of 409/422/400 never fires; failing probes, `/metrics`, canceled requests and another job never fire; a full outage fires.
+- **Querying the alert** (for Task 12): Prometheus series `ALERTS{alertname="ApiErrorBudgetBurn"}` (`alertstate` pending or firing), and Alertmanager `GET /api/v2/alerts` on `prometheus-alertmanager:9093` (empty list when resolved).
+- **Install:** plain charts pinned in `tools.env` (`PROMETHEUS_CHART_VERSION`, `GRAFANA_CHART_VERSION`), images by digest, no operator, kube-state-metrics, node-exporter and pushgateway off, storage in emptyDir with 2 days of retention (so "30-day budget" is "since the series began" in this lab). Prometheus is scraped nowhere but the API pod and Falcosidekick. Measured cluster memory with the whole stack up: about 3.0 GiB used in WSL, kind node about 1.9 GiB of the 7.6 GiB Docker VM.
+- **Secrets:** `make monitoring` works with no `.env`. It generates `GRAFANA_ADMIN_PASSWORD` into the gitignored `.env` (never printed) and into a Kubernetes Secret. If `.env` has `TELEGRAM_TOKEN` and an integer `TELEGRAM_CHAT_ID`, Alertmanager gets a Telegram receiver; otherwise alerts are only in the Alertmanager API and log. As with Falco, a configured token lands in the helm release Secret and Alertmanager's config Secret, readable by anyone with cluster-admin (`helm get values prometheus -n monitoring`). Telegram delivery is wired but not exercised.
+- **NetworkPolicy:** the API ingress allow for `monitoring` is narrowed to the Prometheus server pod (namespace and pod selector in one rule). Checked live: the Prometheus target is UP and an arbitrary busybox pod in `monitoring` times out against the API, by pod IP and by Service name. `monitoring` itself has no NetworkPolicy and Kyverno does not cover it.
+
 ## What each spike proved
 
 - [Spike 01, cluster and NetworkPolicy](docs/spikes/01-cluster-networkpolicy.md): kind's default CNI (kindnet) enforces default-deny ingress and egress plus one allow rule, so no Calico install is needed.
@@ -61,7 +77,9 @@ Proven:
 - Falco stage 1 (`make falco`, `make events`): three lab rules on the `api` container (unexpected process, sensitive file read, unexpected outbound). The `/diag` injection with no TTY fires the process rule, which the stock "Terminal shell in container" rule does not. A padded payload past Falco's ~4096-byte cmdline truncation still alerts (the benign-`getent` exemption is capped at 253 characters); ordinary traffic and `make smoke` give zero lab-rule alerts. `make lint-falco` validates the rules offline and runs as the `falco-lint` CI job.
 - `make check-images`: the `v2` image has no shell and its binary lacks the unsafe command string; `v1` has both. This is a CI gate, so the planted weakness cannot reach `v2`.
 
-Not proven (pending): SLO, error-budget alert, recovery and time-to-restore; AWS identity (short-lived scoped credentials, CloudTrail evidence); the compliance map.
+- SLO stage (see "SLO and monitoring"): the error-budget alert logic is unit-tested offline against synthetic series (`make test-slo`, a CI gate) and was seen firing and resolving live once, on a failure injected by refusing database connections. Not proven: the alert under the real incident load (Task 12), a Telegram notification arriving, or a full 30-day window.
+
+Not proven (pending): recovery and time-to-restore; AWS identity (short-lived scoped credentials, CloudTrail evidence); the compliance map.
 
 By design, not gaps to fix: the API has no authentication, so anyone who can reach it can open accounts and move money. There are no idempotency keys, so a client retrying after a lost reply can double-spend. `/diag` on `v2` resolves names, which can map cluster-internal services and cause outbound DNS; that is reconnaissance help, and the NetworkPolicy and Falco stages are what answer it. Falco does not see DNS exfiltration through the allow-listed port 53, nor tunnelling out through the Postgres Service; see docs/decisions.md "Falco detector limits".
 
@@ -83,6 +101,7 @@ By design, not gaps to fix: the API has no authentication, so anyone who can rea
 | `go-test` | `make test`, `make test-int` (pinned Postgres container), `make vet-unsafe` |
 | `policy-test` | `make tools`, then `make test-policies` with the pinned Kyverno CLI, offline |
 | `falco-lint` | `make lint-falco`: the pinned Falco image validates `falco/rules.yaml` offline (warnings fail, all three lab rules must exist and be enabled); selftests prove the linter rejects an empty and a broken file and every spelling of `enabled: false` |
+| `slo-test` | `make test-slo`: the pinned Prometheus image runs `promtool check rules` and `promtool test rules` on `monitoring/`, plus the `.env` parser selftest of `scripts/monitoring.sh` |
 | `gitleaks` | full history of `HEAD`, fails on any finding or zero commits scanned |
 | `image-build` | builds `v1` and `v2` (no push), then `make check-images` |
 | `govulncheck` | pinned `govulncheck` against the module, in the pinned Go image; fails on any reachable advisory, no ignore list |

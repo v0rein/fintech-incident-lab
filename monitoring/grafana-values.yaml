@@ -1,0 +1,58 @@
+# Chart grafana/grafana (version: GRAFANA_CHART_VERSION in tools.env). Installed by `make monitoring`.
+# Reachable only through `kubectl -n monitoring port-forward svc/grafana 3000:80`; no Ingress, ClusterIP service.
+# The admin password is NOT here: scripts/monitoring.sh generates it into the gitignored .env and creates the Secret
+# `grafana-admin`, which this file references. It is never printed.
+image:
+  registry: docker.io
+  repository: grafana/grafana
+  tag: 12.3.1
+  sha: 2175aaa91c96733d86d31cf270d5310b278654b03f5718c59de12a865380a31f # digest of grafana/grafana:12.3.1
+
+testFramework: {enabled: false}
+service: {type: ClusterIP}
+persistence: {enabled: false}
+initChownData: {enabled: false}
+rbac: {create: false, pspEnabled: false}
+serviceAccount: {create: true, automountServiceAccountToken: false}
+automountServiceAccountToken: false
+
+admin:
+  existingSecret: grafana-admin
+  userKey: admin-user
+  passwordKey: admin-password
+
+resources:
+  requests: {cpu: 50m, memory: 128Mi}
+  limits: {cpu: 500m, memory: 320Mi}
+
+grafana.ini:
+  analytics: {check_for_updates: false, check_for_plugin_updates: false, reporting_enabled: false}
+  auth.anonymous: {enabled: false}
+  users: {allow_sign_up: false}
+  security: {disable_gravatar: true}
+
+datasources:
+  datasources.yaml:
+    apiVersion: 1
+    datasources:
+      - name: Prometheus
+        uid: prometheus
+        type: prometheus
+        access: proxy
+        url: http://prometheus-server.monitoring.svc:80
+        isDefault: true
+
+dashboardProviders:
+  dashboardproviders.yaml:
+    apiVersion: 1
+    providers:
+      - name: lab
+        folder: Incident lab
+        type: file
+        disableDeletion: true
+        allowUiUpdates: false
+        options: {path: /var/lib/grafana/dashboards/lab}
+
+# ConfigMap created by scripts/monitoring.sh from monitoring/dashboard.json.
+dashboardsConfigMaps:
+  lab: grafana-dashboards

@@ -189,3 +189,21 @@ attack:
 
 selfcheck:
 	python3 scripts/timeline.py --selfcheck
+
+# SLO rules + dashboards (Task 11). Chart versions and the Prometheus image digest come from tools.env.
+# test-slo runs promtool from the SAME pinned Prometheus image the server runs (no host install): the rules are
+# checked for syntax, then unit-tested (healthy then 5% errors fires only late; 409/422/400 never fire).
+# monitoring installs Prometheus + Alertmanager + Grafana in namespace `monitoring` and fails unless the API and
+# Falcosidekick scrape targets are UP. Works with no .env (log-only alerts; the Grafana password is generated into .env).
+PROMETHEUS_IMAGE := $(shell sed -n 's/^PROMETHEUS_IMAGE=//p' tools.env)
+
+.PHONY: test-slo monitoring
+
+test-slo:
+	@[ -n "$(PROMETHEUS_IMAGE)" ] || { echo "PROMETHEUS_IMAGE missing in tools.env" >&2; exit 2; }
+	docker run --rm --entrypoint promtool -v $(CURDIR)/monitoring:/m:ro $(PROMETHEUS_IMAGE) check rules /m/rules.yaml
+	docker run --rm --entrypoint promtool -v $(CURDIR)/monitoring:/m:ro $(PROMETHEUS_IMAGE) test rules /m/tests/slo_test.yaml
+	bash scripts/monitoring.sh --selftest
+
+monitoring:
+	bash scripts/monitoring.sh

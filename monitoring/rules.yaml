@@ -1,0 +1,49 @@
+# SLO rules for the transfer API. Tested by monitoring/tests/slo_test.yaml (make test-slo) and loaded into
+# Prometheus by `make monitoring`.
+#
+# SLO: availability 99.5% over 30 days (error budget 0.5%), starting value from the spec, not a customer contract.
+# Availability = 1 - (5xx / all) for the user-facing routes of job "api". What does NOT count, on purpose:
+#   - 400 (client error), 409 (insufficient funds) and 422 (invalid input) are legitimate business outcomes;
+#   - GET /healthz and GET /readyz are kubelet probes, not users;
+#   - GET /metrics is never recorded by the API at all (see internal/api/metrics.go);
+#   - requests whose client hung up (context.Canceled) are never in http_requests_total, only in
+#     http_requests_canceled_total, so a client disconnect during the incident does not look like an outage.
+# No traffic gives no sample (no data), not 100% and not 0%.
+groups:
+  - name: slo
+    interval: 15s
+    rules:
+      - record: slo:availability:ratio_rate5m
+        expr: |
+          1 - (
+              (sum(rate(http_requests_total{job="api",code=~"5..",route!~"GET /(metrics|healthz|readyz)"}[5m])) or vector(0))
+            /
+              (sum(rate(http_requests_total{job="api",route!~"GET /(metrics|healthz|readyz)"}[5m])) > 0)
+          )
+
+      # Remaining 30-day budget: 1 = untouched, 0 = spent, negative = SLO missed. Prometheus keeps only 2 days here
+      # (monitoring/prometheus-values.yaml), so in this lab the window is "since the series began", not a full 30 days.
+      - record: slo:error_budget_remaining:ratio
+        expr: |
+          1 - (
+              (
+                  (sum(increase(http_requests_total{job="api",code=~"5..",route!~"GET /(metrics|healthz|readyz)"}[30d])) or vector(0))
+                /
+                  (sum(increase(http_requests_total{job="api",route!~"GET /(metrics|healthz|readyz)"}[30d])) > 0)
+              ) / 0.005
+          )
+
+      # Transfer latency SLO: p99 under 500 ms. Needs the le="0.5" bucket (internal/api/metrics.go).
+      - record: slo:latency:p99_5m
+        expr: |
+          histogram_quantile(0.99, sum by (le) (rate(http_request_duration_seconds_bucket{job="api",route="POST /transfers"}[5m])))
+
+      - alert: ApiErrorBudgetBurn
+        expr: (1 - slo:availability:ratio_rate5m) > 0.005
+        for: 2m
+        labels:
+          severity: page
+          slo: availability
+        annotations:
+          summary: "API error budget is burning"
+          description: "5xx ratio over the last 5 minutes exceeds the 0.5% availability budget (SLO 99.5%). Business outcomes 400, 409 and 422 and canceled requests are not counted."

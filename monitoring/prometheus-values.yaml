@@ -1,0 +1,103 @@
+# Chart prometheus-community/prometheus (version: PROMETHEUS_CHART_VERSION in tools.env). Plain chart, no operator.
+# Installed by `make monitoring` (scripts/monitoring.sh), which adds: the server image digest (PROMETHEUS_IMAGE in
+# tools.env, the same image `make test-slo` runs promtool from), the SLO rules (monitoring/rules.yaml) and, only when
+# .env has TELEGRAM_TOKEN + TELEGRAM_CHAT_ID, a Telegram receiver. None of those secrets are in this file.
+#
+# Memory: kube-state-metrics, node-exporter and pushgateway are off, every default scrape job is off, and storage is an
+# emptyDir with 2 days of retention. The Docker VM is ~7.6 GiB and the node already uses ~2 GiB.
+# Images are pinned by digest: server via server.image.digest (see above), the rest via the tags below.
+# Alertmanager's subchart has no digest field; "tag@sha256:..." is concatenated into one image reference by the template.
+serviceAccounts:
+  server:
+    automountServiceAccountToken: true # needed for pod discovery
+
+kube-state-metrics: {enabled: false}
+prometheus-node-exporter: {enabled: false}
+prometheus-pushgateway: {enabled: false}
+
+configmapReload:
+  prometheus:
+    image:
+      digest: sha256:cc74ddedad4ab1c49446971f6d51302ad4303d8660a2018af925c7f62c114304 # prometheus-config-reloader v0.95.2
+    resources:
+      requests: {cpu: 5m, memory: 16Mi}
+      limits: {cpu: 50m, memory: 32Mi}
+
+server:
+  retention: 2d
+  persistentVolume: {enabled: false}
+  global:
+    scrape_interval: 15s # the SLO rules and their tests assume 15 s
+    scrape_timeout: 10s
+    evaluation_interval: 15s
+  service: {type: ClusterIP}
+  resources:
+    requests: {cpu: 50m, memory: 192Mi}
+    limits: {cpu: 500m, memory: 512Mi}
+
+alertmanager:
+  enabled: true
+  persistence: {enabled: false}
+  image:
+    tag: v0.35.1@sha256:03d4e362b9948eee910802ddac55f9175b320862a2de1fdef5206c3213875a09
+  extraArgs:
+    # Debug level so the dispatcher logs each alert group it flushes: with the log-only receiver that is the only
+    # trace in `kubectl logs`. The state itself is always queryable at /api/v2/alerts.
+    log.level: debug
+  configmapReload:
+    image:
+      tag: v0.95.2@sha256:cc74ddedad4ab1c49446971f6d51302ad4303d8660a2018af925c7f62c114304
+    resources:
+      requests: {cpu: 5m, memory: 16Mi}
+      limits: {cpu: 50m, memory: 32Mi}
+  resources:
+    requests: {cpu: 10m, memory: 24Mi}
+    limits: {cpu: 100m, memory: 64Mi}
+  config:
+    route:
+      receiver: log-only
+      group_by: [alertname]
+      group_wait: 10s
+      group_interval: 1m
+      repeat_interval: 1h
+    # No integrations: the alert is delivered nowhere, only recorded (API, UI, log). scripts/monitoring.sh swaps in
+    # a Telegram receiver in a temp values file when .env has the credentials.
+    receivers:
+      - name: log-only
+
+# Only what the lab measures. The chart's other scrape jobs (nodes, cadvisor, endpoints, ...) are disabled to save memory.
+scrapeConfigs:
+  prometheus:
+    enabled: true
+  kubernetes-api-servers: {enabled: false}
+  kubernetes-nodes: {enabled: false}
+  kubernetes-nodes-cadvisor: {enabled: false}
+  kubernetes-service-endpoints: {enabled: false}
+  kubernetes-service-endpoints-slow: {enabled: false}
+  prometheus-pushgateway: {enabled: false}
+  kubernetes-services: {enabled: false}
+  kubernetes-pods: {enabled: false}
+  kubernetes-pods-slow: {enabled: false}
+  # Straight to the pod IP (not through the Service), so a pod that fails readiness is still measured.
+  api:
+    enabled: true
+    job_name: api
+    metrics_path: /metrics
+    kubernetes_sd_configs:
+      - role: pod
+        namespaces: {names: [lab]}
+    relabel_configs:
+      - {source_labels: [__meta_kubernetes_pod_label_app], action: keep, regex: api}
+      - {source_labels: [__meta_kubernetes_pod_container_port_name], action: keep, regex: http}
+      - {source_labels: [__meta_kubernetes_pod_name], target_label: pod}
+  # Falco alert count for the dashboard. The lab rules' events are counted by Falcosidekick.
+  falcosidekick:
+    enabled: true
+    job_name: falcosidekick
+    kubernetes_sd_configs:
+      - role: pod
+        namespaces: {names: [falco]}
+    relabel_configs:
+      - {source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_name], action: keep, regex: falcosidekick}
+      - {source_labels: [__meta_kubernetes_pod_container_port_name], action: keep, regex: http}
+      - {source_labels: [__meta_kubernetes_pod_name], target_label: pod}
