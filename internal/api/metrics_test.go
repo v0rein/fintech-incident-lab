@@ -27,6 +27,17 @@ func scrape(t *testing.T, h http.Handler) string {
 	return rec.Body.String()
 }
 
+// nonzero returns the lines of body that start with prefix and have a value other than 0.
+func nonzero(body, prefix string) []string {
+	var out []string
+	for _, l := range strings.Split(body, "\n") {
+		if strings.HasPrefix(l, prefix) && !strings.HasSuffix(l, " 0") {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
 func want(t *testing.T, body, line string) {
 	t.Helper()
 	if !strings.Contains(body, line+"\n") {
@@ -85,8 +96,8 @@ func TestMetrics_BusinessOutcomesAreNotErrors(t *testing.T) {
 	want(t, body, `http_requests_total{route="POST /transfers",code="409"} 1`)
 	want(t, body, `http_requests_total{route="POST /transfers",code="422"} 1`)
 	want(t, body, `http_requests_total{route="POST /transfers",code="400"} 1`)
-	if regexp.MustCompile(`http_requests_total\{[^}]*code="5\d\d"`).MatchString(body) {
-		t.Errorf("a 5xx series exists after only 409/422/400:\n%s", body)
+	if regexp.MustCompile(`http_requests_total\{[^}]*code="5\d\d"\} [1-9]`).MatchString(body) {
+		t.Errorf("a 5xx series is non-zero after only 409/422/400:\n%s", body)
 	}
 }
 
@@ -109,8 +120,8 @@ func TestMetrics_CanceledContextIsExcludedFromSLO(t *testing.T) {
 		t.Fatalf("precondition: handler wrote %d, want 500 (the case that would wrongly burn budget)", rec.Code)
 	}
 	body := scrape(t, h)
-	if strings.Contains(body, "http_requests_total{") || strings.Contains(body, "http_request_duration_seconds_count{") {
-		t.Errorf("canceled request leaked into the SLO series:\n%s", body)
+	if n := append(nonzero(body, "http_requests_total{"), nonzero(body, "http_request_duration_seconds_count{")...); len(n) > 0 {
+		t.Errorf("canceled request leaked into the SLO series: %v", n)
 	}
 	want(t, body, `http_requests_canceled_total{route="GET /accounts/{id}"} 1`)
 }
@@ -124,7 +135,67 @@ func TestMetrics_MetricsEndpointIsNotInSLOSeries(t *testing.T) {
 	if strings.Contains(body, "/metrics") {
 		t.Errorf("/metrics appears in its own series:\n%s", body)
 	}
-	if strings.Contains(body, "http_requests_total{") {
-		t.Errorf("scrapes alone produced http_requests_total series:\n%s", body)
+	if n := nonzero(body, "http_requests_total{"); len(n) > 0 {
+		t.Errorf("scrapes alone moved http_requests_total: %v", n)
+	}
+}
+
+// A counter that does not exist yet cannot show an increase: rate() needs two samples, so the FIRST 5xx of a
+// fresh pod would be invisible. The known route x code series therefore exist at 0 from the first scrape.
+func TestMetrics_KnownSeriesArePreInitialisedAtZero(t *testing.T) {
+	body := scrape(t, New(store.NewMemory()))
+	for _, line := range []string{
+		`http_requests_total{route="POST /transfers",code="500"} 0`,
+		`http_requests_total{route="POST /transfers",code="200"} 0`,
+		`http_requests_total{route="GET /accounts/{id}",code="500"} 0`,
+		`http_requests_total{route="GET /readyz",code="503"} 0`,
+		`http_requests_canceled_total{route="POST /transfers"} 0`,
+		`http_requests_canceled_total{route="GET /readyz"} 0`,
+		`http_request_duration_seconds_count{route="POST /transfers"} 0`,
+	} {
+		want(t, body, line)
+	}
+	if strings.Contains(body, "/metrics") {
+		t.Errorf("/metrics was pre-initialised, it must never appear:\n%s", body)
+	}
+}
+
+// panicky panics inside the handler (readiness calls Ping).
+type panicky struct{ failing }
+
+func (panicky) Ping(context.Context) error { panic("boom") }
+
+// net/http recovers a handler panic by dropping the connection, so no status is ever written. The middleware
+// must still count it as a 500 (it is a server failure) and then let the panic continue.
+func TestMetrics_HandlerPanicIsCountedAs500AndRepanics(t *testing.T) {
+	h := New(panicky{failing{errors.New("x")}})
+	var got any
+	func() {
+		defer func() { got = recover() }()
+		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/readyz", nil))
+	}()
+	if got != "boom" {
+		t.Fatalf("panic value = %v, want it re-raised unchanged", got)
+	}
+	want(t, scrape(t, h), `http_requests_total{route="GET /readyz",code="500"} 1`)
+}
+
+type aborting struct{ failing }
+
+func (aborting) Ping(context.Context) error { panic(http.ErrAbortHandler) }
+
+// http.ErrAbortHandler is the deliberate "abort this response" panic, not a server fault: re-raised, not counted.
+func TestMetrics_AbortHandlerPanicIsNotCounted(t *testing.T) {
+	h := New(aborting{failing{errors.New("x")}})
+	var got any
+	func() {
+		defer func() { got = recover() }()
+		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/readyz", nil))
+	}()
+	if got != http.ErrAbortHandler {
+		t.Fatalf("panic value = %v, want http.ErrAbortHandler re-raised", got)
+	}
+	if strings.Contains(scrape(t, h), `code="500"} 1`) {
+		t.Errorf("ErrAbortHandler was counted as a 500")
 	}
 }

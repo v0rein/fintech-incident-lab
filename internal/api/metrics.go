@@ -64,32 +64,64 @@ func (w *statusWriter) Write(b []byte) (int, error) {
 // Unwrap lets http.ResponseController reach the real writer.
 func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
+// init pre-creates the series of one route at 0. A Prometheus counter that first appears with value 1 has no earlier
+// sample, so rate() and increase() cannot see that first event: the first 5xx of a fresh pod would be invisible to the
+// alert. 500 is what the handlers write for a store failure (and what a panic is counted as); 503 is /readyz.
+func (m *metrics) init(route string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, code := range []string{"200", "500", "503"} {
+		m.requests[reqKey{route, code}] += 0
+	}
+	if m.dur[route] == nil {
+		m.dur[route] = &hist{counts: make([]uint64, len(buckets)+1)}
+	}
+	m.canceled[route] += 0
+}
+
 // middleware records every request except the scrape endpoint. r.Pattern is filled in by the mux while it routes,
 // so it is read after next returns; "" (404/405 from the mux, scanners) becomes the single label "unmatched".
+// A handler panic is recorded as a 500 and then re-raised: net/http answers a panic by dropping the connection, so
+// without this no 5xx would ever be counted for it. http.ErrAbortHandler is the deliberate abort, not a fault.
 func (m *metrics) middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		sw := &statusWriter{ResponseWriter: w}
+		defer func() {
+			rec := recover()
+			if rec != nil && rec != http.ErrAbortHandler {
+				sw.code = http.StatusInternalServerError
+			}
+			if rec == nil || rec != http.ErrAbortHandler {
+				m.record(r, sw.code, time.Since(start).Seconds())
+			}
+			if rec != nil {
+				panic(rec)
+			}
+		}()
 		next.ServeHTTP(sw, r)
-		route := r.Pattern
-		if route == metricsPattern {
-			return
-		}
-		if route == "" {
-			route = "unmatched"
-		}
-		if errors.Is(r.Context().Err(), context.Canceled) {
-			// Client hung up. Whatever status the handler wrote, this is not an outage: its own series, not in the SLO.
-			m.mu.Lock()
-			m.canceled[route]++
-			m.mu.Unlock()
-			return
-		}
-		if sw.code == 0 {
-			sw.code = http.StatusOK
-		}
-		m.observe(route, strconv.Itoa(sw.code), time.Since(start).Seconds())
 	})
+}
+
+func (m *metrics) record(r *http.Request, code int, secs float64) {
+	route := r.Pattern
+	if route == metricsPattern {
+		return
+	}
+	if route == "" {
+		route = "unmatched"
+	}
+	if errors.Is(r.Context().Err(), context.Canceled) {
+		// Client hung up. Whatever status the handler wrote, this is not an outage: its own series, not in the SLO.
+		m.mu.Lock()
+		m.canceled[route]++
+		m.mu.Unlock()
+		return
+	}
+	if code == 0 {
+		code = http.StatusOK
+	}
+	m.observe(route, strconv.Itoa(code), secs)
 }
 
 func (m *metrics) observe(route, code string, secs float64) {

@@ -36,14 +36,14 @@ tests:
           - exp_labels: {severity: page, slo: availability}
             exp_annotations:
               summary: "API error budget is burning"
-              description: "5xx ratio over the last 5 minutes exceeds the 0.5% availability budget (SLO 99.5%). Business outcomes 400, 409 and 422 and canceled requests are not counted."
+              description: "5xx ratio over the last 5 minutes exceeds the 0.5% availability budget (SLO 99.5%). Business outcomes 400, 409 and 422, probes, unmatched paths and canceled requests are not counted."
       - eval_time: 39m
         alertname: ApiErrorBudgetBurn
         exp_alerts:
           - exp_labels: {severity: page, slo: availability}
             exp_annotations:
               summary: "API error budget is burning"
-              description: "5xx ratio over the last 5 minutes exceeds the 0.5% availability budget (SLO 99.5%). Business outcomes 400, 409 and 422 and canceled requests are not counted."
+              description: "5xx ratio over the last 5 minutes exceeds the 0.5% availability budget (SLO 99.5%). Business outcomes 400, 409 and 422, probes, unmatched paths and canceled requests are not counted."
       # Errors stop at 40 min; the 5-minute window drains and the alert resolves.
       - {eval_time: 47m, alertname: ApiErrorBudgetBurn, exp_alerts: []}
       - {eval_time: 55m, alertname: ApiErrorBudgetBurn, exp_alerts: []}
@@ -128,4 +128,239 @@ tests:
           - exp_labels: {severity: page, slo: availability}
             exp_annotations:
               summary: "API error budget is burning"
-              description: "5xx ratio over the last 5 minutes exceeds the 0.5% availability budget (SLO 99.5%). Business outcomes 400, 409 and 422 and canceled requests are not counted."
+              description: "5xx ratio over the last 5 minutes exceeds the 0.5% availability budget (SLO 99.5%). Business outcomes 400, 409 and 422, probes, unmatched paths and canceled requests are not counted."
+
+  # ===== Review follow-up tests (latency, down/unready, canceled flood, 0.4%/0.6% boundary, unmatched) =====
+
+  # --- 6. CPU-burn shape: slow but no 5xx. Only the latency alert fires; the 5xx budget alert is blind to it. ---
+  - interval: 15s
+    input_series:
+      - series: 'http_requests_total{job="api",route="POST /transfers",code="200"}'
+        values: '0+20x40 800+20x80'
+      - series: 'http_request_duration_seconds_bucket{job="api",route="POST /transfers",le="0.25"}'
+        values: '0+20x40 800+0x80'
+      - series: 'http_request_duration_seconds_bucket{job="api",route="POST /transfers",le="0.5"}'
+        values: '0+20x40 800+2x80'
+      - series: 'http_request_duration_seconds_bucket{job="api",route="POST /transfers",le="1"}'
+        values: '0+20x40 800+20x80'
+      - series: 'http_request_duration_seconds_bucket{job="api",route="POST /transfers",le="+Inf"}'
+        values: '0+20x40 800+20x80'
+      - series: 'http_request_duration_seconds_count{job="api",route="POST /transfers"}'
+        values: '0+20x40 800+20x80'
+    alert_rule_test:
+      - {eval_time: 9m, alertname: ApiLatencyBudgetBurn, exp_alerts: []}
+      - eval_time: 15m
+        alertname: ApiLatencyBudgetBurn
+        exp_alerts:
+          - exp_labels: {severity: page, slo: latency}
+            exp_annotations:
+              summary: "API p99 latency is over the 500 ms SLO"
+              description: "p99 of POST /transfers over the last 5 minutes exceeds 500 ms (latency SLO). Requests whose client gave up are not in this histogram: see ApiRequestsCanceledHigh."
+      - eval_time: 29m
+        alertname: ApiLatencyBudgetBurn
+        exp_alerts:
+          - exp_labels: {severity: page, slo: latency}
+            exp_annotations:
+              summary: "API p99 latency is over the 500 ms SLO"
+              description: "p99 of POST /transfers over the last 5 minutes exceeds 500 ms (latency SLO). Requests whose client gave up are not in this histogram: see ApiRequestsCanceledHigh."
+      - {eval_time: 9m, alertname: ApiErrorBudgetBurn, exp_alerts: []}
+      - {eval_time: 15m, alertname: ApiErrorBudgetBurn, exp_alerts: []}
+      - {eval_time: 29m, alertname: ApiErrorBudgetBurn, exp_alerts: []}
+
+  # --- 7. p99 about 475 ms (under the 500 ms threshold) for 30 minutes never fires. ---
+  - interval: 15s
+    input_series:
+      - series: 'http_requests_total{job="api",route="POST /transfers",code="200"}'
+        values: '0+20x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",route="POST /transfers",le="0.25"}'
+        values: '0+18x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",route="POST /transfers",le="0.5"}'
+        values: '0+20x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",route="POST /transfers",le="1"}'
+        values: '0+20x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",route="POST /transfers",le="+Inf"}'
+        values: '0+20x120'
+      - series: 'http_request_duration_seconds_count{job="api",route="POST /transfers"}'
+        values: '0+20x120'
+    promql_expr_test:
+      - expr: slo:latency:p99_5m < bool 0.5
+        eval_time: 20m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+    alert_rule_test:
+      - {eval_time: 10m, alertname: ApiLatencyBudgetBurn, exp_alerts: []}
+      - {eval_time: 29m, alertname: ApiLatencyBudgetBurn, exp_alerts: []}
+
+  # --- 8. No traffic (flat histogram): p99 is no data (not NaN) and the latency alert stays quiet. ---
+  - interval: 15s
+    input_series:
+      - series: 'http_request_duration_seconds_bucket{job="api",route="POST /transfers",le="0.25"}'
+        values: '5x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",route="POST /transfers",le="0.5"}'
+        values: '5x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",route="POST /transfers",le="+Inf"}'
+        values: '5x120'
+      - series: 'http_request_duration_seconds_count{job="api",route="POST /transfers"}'
+        values: '5x120'
+    promql_expr_test:
+      - expr: slo:latency:p99_5m
+        eval_time: 20m
+        exp_samples: []
+    alert_rule_test:
+      - {eval_time: 20m, alertname: ApiLatencyBudgetBurn, exp_alerts: []}
+
+  # --- 9. Pod NotReady: the Service drops it, user traffic stops, /readyz probes fail. ApiErrorBudgetBurn goes blind (empty ratio); ApiDown fires and then resolves. ---
+  - interval: 15s
+    input_series:
+      - series: 'up{job="api"}'
+        values: '1x120'
+      - series: 'http_requests_total{job="api",route="POST /transfers",code="200"}'
+        values: '0+20x40 800+0x80'
+      - series: 'http_requests_total{job="api",route="GET /readyz",code="200"}'
+        values: '0+3x40 120+0x40 120+3x40'
+      - series: 'http_requests_total{job="api",route="GET /readyz",code="503"}'
+        values: '0x40 0+3x40 120+0x40'
+    alert_rule_test:
+      - {eval_time: 9m, alertname: ApiDown, exp_alerts: []}
+      - eval_time: 14m
+        alertname: ApiDown
+        exp_alerts:
+          - exp_labels: {severity: page, slo: availability}
+            exp_annotations:
+              summary: "API is down or not ready"
+              description: "No healthy API target: the target is missing or down, or more than half of the /readyz probes over the last minute failed. A pod that fails readiness is removed from the Service, so no user traffic reaches it and the 5xx ratio goes empty instead of high; this alert is the guard against that false healthy."
+      - {eval_time: 29m, alertname: ApiDown, exp_alerts: []}
+      - {eval_time: 14m, alertname: ApiErrorBudgetBurn, exp_alerts: []}
+
+  # --- 10. Target disappears (pod gone, scrape failing): ApiDown fires through absent(). ---
+  - interval: 15s
+    input_series:
+      - series: 'up{job="api"}'
+        values: '1x40 _x80'
+      - series: 'up{job="other"}'
+        values: '1x120'
+    alert_rule_test:
+      - {eval_time: 9m, alertname: ApiDown, exp_alerts: []}
+      - eval_time: 20m
+        alertname: ApiDown
+        exp_alerts:
+          - exp_labels: {severity: page, slo: availability}
+            exp_annotations:
+              summary: "API is down or not ready"
+              description: "No healthy API target: the target is missing or down, or more than half of the /readyz probes over the last minute failed. A pod that fails readiness is removed from the Service, so no user traffic reaches it and the 5xx ratio goes empty instead of high; this alert is the guard against that false healthy."
+
+  # --- 11. User traffic stops while the target stays up: ApiNoTraffic (warning) fires after 5 min + for 5 min; quiet while traffic flows. ---
+  - interval: 15s
+    input_series:
+      - series: 'up{job="api"}'
+        values: '1x120'
+      - series: 'http_requests_total{job="api",route="POST /transfers",code="200"}'
+        values: '0+20x40 800+0x80'
+    alert_rule_test:
+      - {eval_time: 9m, alertname: ApiNoTraffic, exp_alerts: []}
+      - {eval_time: 12m, alertname: ApiNoTraffic, exp_alerts: []}
+      - eval_time: 25m
+        alertname: ApiNoTraffic
+        exp_alerts:
+          - exp_labels: {severity: warning, slo: availability}
+            exp_annotations:
+              summary: "API receives no user traffic"
+              description: "No user-facing requests for 5 minutes. An SLI derived from traffic cannot tell an idle API from an unreachable one, so this also fires when nothing is generating load: the incident run keeps scripts/load.sh running. Known limitation of any traffic-derived SLI, not a defect."
+      - {eval_time: 25m, alertname: ApiDown, exp_alerts: []}
+
+  # --- 12. A flood of canceled/timed-out requests (clients gave up): excluded from the SLI, but ApiRequestsCanceledHigh fires. A 1% share does not. ---
+  - interval: 15s
+    input_series:
+      - series: 'http_requests_total{job="api",route="POST /transfers",code="200"}'
+        values: '0+2x120'
+      - series: 'http_requests_canceled_total{job="api",route="POST /transfers"}'
+        values: '0+20x120'
+    alert_rule_test:
+      - {eval_time: 1m, alertname: ApiRequestsCanceledHigh, exp_alerts: []}
+      - eval_time: 12m
+        alertname: ApiRequestsCanceledHigh
+        exp_alerts:
+          - exp_labels: {severity: warning, slo: latency}
+            exp_annotations:
+              summary: "Many API requests are canceled by their clients"
+              description: "More than 20% of requests over the last 5 minutes ended with the client gone (canceled or timed out). They are excluded from the availability SLI on purpose, but a flood of them during an incident usually means the server is too slow to answer."
+      - {eval_time: 29m, alertname: ApiErrorBudgetBurn, exp_alerts: []}
+
+  - interval: 15s
+    input_series:
+      - series: 'http_requests_total{job="api",route="POST /transfers",code="200"}'
+        values: '0+99x120'
+      - series: 'http_requests_canceled_total{job="api",route="POST /transfers"}'
+        values: '0+1x120'
+    alert_rule_test:
+      - {eval_time: 20m, alertname: ApiRequestsCanceledHigh, exp_alerts: []}
+
+  - interval: 15s
+    input_series:
+      - series: 'http_requests_total{job="api",route="POST /transfers",code="200"}'
+        values: '7x120'
+      - series: 'http_requests_canceled_total{job="api",route="POST /transfers"}'
+        values: '3x120'
+    alert_rule_test:
+      - {eval_time: 20m, alertname: ApiRequestsCanceledHigh, exp_alerts: []}
+
+  # --- 13. Boundary: 0.4% 5xx must NOT fire, 0.6% must (budget 0.5%). ---
+  - interval: 15s
+    input_series:
+      - series: 'http_requests_total{job="api",route="POST /transfers",code="200"}'
+        values: '0+996x120'
+      - series: 'http_requests_total{job="api",route="POST /transfers",code="500"}'
+        values: '0+4x120'
+    alert_rule_test:
+      - {eval_time: 10m, alertname: ApiErrorBudgetBurn, exp_alerts: []}
+      - {eval_time: 29m, alertname: ApiErrorBudgetBurn, exp_alerts: []}
+
+  - interval: 15s
+    input_series:
+      - series: 'http_requests_total{job="api",route="POST /transfers",code="200"}'
+        values: '0+994x120'
+      - series: 'http_requests_total{job="api",route="POST /transfers",code="500"}'
+        values: '0+6x120'
+    alert_rule_test:
+      - {eval_time: 1m, alertname: ApiErrorBudgetBurn, exp_alerts: []}
+      - eval_time: 20m
+        alertname: ApiErrorBudgetBurn
+        exp_alerts:
+          - exp_labels: {severity: page, slo: availability}
+            exp_annotations:
+              summary: "API error budget is burning"
+              description: "5xx ratio over the last 5 minutes exceeds the 0.5% availability budget (SLO 99.5%). Business outcomes 400, 409 and 422, probes, unmatched paths and canceled requests are not counted."
+
+  # --- 14. A scanner flooding unmatched URLs (404) must not dilute real 5xx: 4.8% 5xx on real routes still fires; the flood itself never burns budget. ---
+  - interval: 15s
+    input_series:
+      - series: 'http_requests_total{job="api",route="POST /transfers",code="200"}'
+        values: '0+20x120'
+      - series: 'http_requests_total{job="api",route="POST /transfers",code="500"}'
+        values: '0+1x120'
+      - series: 'http_requests_total{job="api",route="unmatched",code="404"}'
+        values: '0+2000x120'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: ApiErrorBudgetBurn
+        exp_alerts:
+          - exp_labels: {severity: page, slo: availability}
+            exp_annotations:
+              summary: "API error budget is burning"
+              description: "5xx ratio over the last 5 minutes exceeds the 0.5% availability budget (SLO 99.5%). Business outcomes 400, 409 and 422, probes, unmatched paths and canceled requests are not counted."
+
+  - interval: 15s
+    input_series:
+      - series: 'http_requests_total{job="api",route="POST /transfers",code="200"}'
+        values: '0+20x120'
+      - series: 'http_requests_total{job="api",route="unmatched",code="404"}'
+        values: '0+2000x120'
+    promql_expr_test:
+      - expr: slo:availability:ratio_rate5m
+        eval_time: 20m
+        exp_samples:
+          - labels: 'slo:availability:ratio_rate5m'
+            value: 1
+    alert_rule_test:
+      - {eval_time: 20m, alertname: ApiErrorBudgetBurn, exp_alerts: []}

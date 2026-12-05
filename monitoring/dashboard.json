@@ -81,8 +81,8 @@
   {
    "id": 2,
    "type": "gauge",
-   "title": "Error budget remaining",
-   "description": "1 = untouched, 0 = spent, below 0 = SLO missed. Window: up to 30 days, but the lab keeps 2 days of data.",
+   "title": "Error budget remaining (since series began, 2 d max)",
+   "description": "1 = untouched, 0 = spent, below 0 = SLO missed. The SLO is 30 days, but Prometheus keeps only 2 days here, so this is the budget since the series began (2 days at most).",
    "datasource": {
     "type": "prometheus",
     "uid": "prometheus"
@@ -142,7 +142,7 @@
   {
    "id": 3,
    "type": "stat",
-   "title": "Latency p99, POST /transfers (5 min)",
+   "title": "Latency p99, POST /transfers (5 min; no data when idle)",
    "description": "SLO threshold 500 ms.",
    "datasource": {
     "type": "prometheus",
@@ -363,7 +363,7 @@
       "type": "prometheus",
       "uid": "prometheus"
      },
-     "expr": "histogram_quantile(0.99, sum by (le, route) (rate(http_request_duration_seconds_bucket{job=\"api\"}[5m])))",
+     "expr": "histogram_quantile(0.99, sum by (le, route) (rate(http_request_duration_seconds_bucket{job=\"api\"}[5m]))) and on(route) (sum by (route) (rate(http_request_duration_seconds_count{job=\"api\"}[5m])) > 0)",
      "legendFormat": "{{route}}",
      "refId": "A"
     }
@@ -443,8 +443,8 @@
   {
    "id": 9,
    "type": "timeseries",
-   "title": "Alert state",
-   "description": "1 while pending or firing.",
+   "title": "Alerts (pending or firing)",
+   "description": "ApiErrorBudgetBurn: 5xx. ApiLatencyBudgetBurn: p99 over 500 ms. ApiDown: target down or /readyz failing (the pod left the Service, so 5xx go quiet). ApiNoTraffic: idle or unreachable. ApiRequestsCanceledHigh: clients giving up.",
    "datasource": {
     "type": "prometheus",
     "uid": "prometheus"
@@ -461,7 +461,7 @@
       "type": "prometheus",
       "uid": "prometheus"
      },
-     "expr": "sum by (alertname, alertstate) (ALERTS{alertname=\"ApiErrorBudgetBurn\"})",
+     "expr": "sum by (alertname, alertstate) (ALERTS{alertname=~\"Api.*\"})",
      "legendFormat": "{{alertname}} {{alertstate}}",
      "refId": "A"
     }
@@ -483,8 +483,8 @@
   {
    "id": 10,
    "type": "timeseries",
-   "title": "Canceled requests (excluded from the SLO)",
-   "description": "",
+   "title": "Canceled share of requests (excluded from the SLO; alert at 20%)",
+   "description": "Clients that hung up or timed out never reach the availability SLI. A flood of them usually means the server is too slow.",
    "datasource": {
     "type": "prometheus",
     "uid": "prometheus"
@@ -501,14 +501,72 @@
       "type": "prometheus",
       "uid": "prometheus"
      },
-     "expr": "sum by (route) (rate(http_requests_canceled_total{job=\"api\"}[5m]))",
-     "legendFormat": "{{route}}",
+     "expr": "slo:canceled:ratio_rate5m",
+     "legendFormat": "canceled share",
      "refId": "A"
+    },
+    {
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "expr": "vector(0.2)",
+     "legendFormat": "alert threshold 20%",
+     "refId": "B"
     }
    ],
    "fieldConfig": {
     "defaults": {
-     "unit": "reqps",
+     "unit": "percentunit",
+     "noValue": "no data"
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom"
+    }
+   }
+  },
+  {
+   "id": 11,
+   "type": "timeseries",
+   "title": "/readyz probe failures per second (black-box guard behind ApiDown)",
+   "description": "A pod that fails readiness leaves the Service, so user traffic and 5xx stop: availability goes empty, not red. This panel and ApiDown still see it.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 30,
+    "w": 12,
+    "h": 8
+   },
+   "targets": [
+    {
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "expr": "sum(rate(http_requests_total{job=\"api\",route=\"GET /readyz\",code!=\"200\"}[1m])) or vector(0)",
+     "legendFormat": "failing probes",
+     "refId": "A"
+    },
+    {
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "expr": "sum(up{job=\"api\"}) or vector(0)",
+     "legendFormat": "api targets up",
+     "refId": "B"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "none",
      "noValue": "no data"
     },
     "overrides": []
