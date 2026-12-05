@@ -100,7 +100,9 @@ Caveat: this is NOT a 30-day budget. Prometheus keeps 2 days in an emptyDir, so 
 - Recovery and proofs: [recovery.txt](recovery.txt), [final-state.txt](final-state.txt); image references in [image.txt](image.txt) (before) and [image-after.txt](image-after.txt) (after)
 - SLI per poll: [sli.tsv](sli.tsv); MTTD/MTTR as `timeline.py` prints them: [report.txt](report.txt); marks: [timeline.jsonl](timeline.jsonl)
 - CloudTrail: not yet recorded (the AWS half of the lab is not started; no AWS resource exists).
-- Screenshots: to be added by the author (Grafana dashboard and Falco events for this window).
+- Screenshots of the Grafana dashboard for this window (taken by the author afterwards; the times on the axes are UTC+7, so 01:00 on the axis is 18:00 UTC the day before): [grafana-incident-slo-latency-falco.png](grafana-incident-slo-latency-falco.png) (availability vs the SLO, requests per second by code, p99 latency by route, Falco alerts per 5 min), [grafana-incident-alerts-probes.png](grafana-incident-alerts-probes.png) (alerts pending or firing, canceled share, readyz probe failures), [grafana-final-state-panels.png](grafana-final-state-panels.png) (the summary tiles after recovery).
+  - Read the Falco panel with care: it shows about 170 alerts per 5 minutes at its peak, but the stage 1 to 3 attack itself is only 16 alerts (minute 18:00). The rest are the 16 CPU-burner processes the scripted incident starts (`timeout 780 yes` and its `setsid` wrapper), because the lab rule fires once per spawned process (see docs/decisions.md). The panel also lags the burn start (18:01:32) because it sums over 5 minutes.
+  - The summary tiles in the last image are cumulative, not this incident: "Error budget remaining" (about -1599 %) is the series since Prometheus began, which already holds earlier outages and test runs of this cluster (see Error budget above), and the Falco tile (698) is the total since Falcosidekick started, including the author's and the tooling's own test attacks.
 
 ## Limits of this run
 

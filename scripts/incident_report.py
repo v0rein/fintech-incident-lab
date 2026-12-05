@@ -398,7 +398,9 @@ def render(run, root=ROOT, incomplete=False):
     w("- Recovery and proofs: [recovery.txt](recovery.txt), [final-state.txt](final-state.txt); image references in [image.txt](image.txt) (before) and [image-after.txt](image-after.txt) (after)")
     w("- SLI per poll: [sli.tsv](sli.tsv); MTTD/MTTR as `timeline.py` prints them: [report.txt](report.txt); marks: [timeline.jsonl](timeline.jsonl)")
     w("- CloudTrail: not yet recorded (the AWS half of the lab is not started; no AWS resource exists).")
-    w("- Screenshots: to be added by the author (Grafana dashboard and Falco events for this window).")
+    w("- Screenshots of the Grafana dashboard for this window (taken by the author afterwards; the times on the axes are UTC+7, so 01:00 on the axis is 18:00 UTC the day before): [grafana-incident-slo-latency-falco.png](grafana-incident-slo-latency-falco.png) (availability vs the SLO, requests per second by code, p99 latency by route, Falco alerts per 5 min), [grafana-incident-alerts-probes.png](grafana-incident-alerts-probes.png) (alerts pending or firing, canceled share, readyz probe failures), [grafana-final-state-panels.png](grafana-final-state-panels.png) (the summary tiles after recovery).")
+    w("  - Read the Falco panel with care: it shows about 170 alerts per 5 minutes at its peak, but the stage 1 to 3 attack itself is only 16 alerts (minute 18:00). The rest are the 16 CPU-burner processes the scripted incident starts (`timeout 780 yes` and its `setsid` wrapper), because the lab rule fires once per spawned process (see docs/decisions.md). The panel also lags the burn start (18:01:32) because it sums over 5 minutes.")
+    w("  - The summary tiles in the last image are cumulative, not this incident: \"Error budget remaining\" (about -1599 %) is the series since Prometheus began, which already holds earlier outages and test runs of this cluster (see Error budget above), and the Falco tile (698) is the total since Falcosidekick started, including the author's and the tooling's own test attacks.")
     w("")
     w("## Limits of this run")
     w("")
@@ -513,7 +515,9 @@ def _selfcheck():
         assert "Did not fire: ApiErrorBudgetBurn, ApiDown, ApiNoTraffic, ApiRequestsCanceledHigh" in text, text
         assert "`ApiLatencyBudgetBurn` did NOT fire" not in text and "| ApiDown | 10:02:40 (+160 s) | never reached firing |" in text, text
         assert "cloudtrail" not in text.lower().replace("cloudtrail: not yet recorded", ""), text
-        assert "to be added by the author" in text
+        assert "to be added by the author" not in text, text
+        assert "grafana-incident-slo-latency-falco.png" in text and "grafana-final-state-panels.png" in text, text
+        assert "cumulative, not this incident" in text and "16 CPU-burner processes" in text, text
         assert os.path.getsize(os.path.join(d, "sli.tsv")) > 50
         assert "| 10:02:30 | +150 | api-<rs>-abcde:true:0 |" in text and "5f9c8d7b6" not in text, text
         # without a latency episode the summary says so plainly
