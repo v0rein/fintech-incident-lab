@@ -1,0 +1,21 @@
+15:36:24 LOAD started (in-cluster, through Service api.lab.svc)
+15:36:26 STATE prom={'ApiNoTraffic': 'firing'} alertmanager_active=['ApiNoTraffic'] pod_ready=[True] availability_5m=None readyz_fail_1m=0.0 user_rps=0.0
+15:36:27 EVIDENCE saved for ApiNoTraffic firing
+15:36:52 STATE prom=none alertmanager_active=[] pod_ready=[True] availability_5m=1.0 readyz_fail_1m=0.0 user_rps=2.713481481481482
+15:38:20 BASELINE {"t": "15:38:20", "prom_alerts": {}, "am_active": [], "availability_5m": 1.0, "readyz_fail_ratio_1m": 0.0, "user_rps_1m": 6.31111111111111, "pod_ready": [true]}
+15:38:21 INJECT ALTER DATABASE lab ALLOW_CONNECTIONS false + pg_terminate_backend
+15:38:35 STATE prom=none alertmanager_active=[] pod_ready=[False] availability_5m=1.0 readyz_fail_1m=0.0 user_rps=6.222222222222221
+15:38:54 STATE prom={'ApiErrorBudgetBurn': 'pending'} alertmanager_active=[] pod_ready=[False] availability_5m=0.8976572133168927 readyz_fail_1m=0.649904209901876 user_rps=3.564751851851851
+15:39:06 STATE prom={'ApiErrorBudgetBurn': 'pending', 'ApiDown': 'pending'} alertmanager_active=[] pod_ready=[False] availability_5m=0.8976572133168927 readyz_fail_1m=1.0 user_rps=1.3966133333333333
+15:40:54 STATE prom={'ApiDown': 'pending', 'ApiErrorBudgetBurn': 'firing'} alertmanager_active=['ApiErrorBudgetBurn'] pod_ready=[False] availability_5m=0.8976572133168927 readyz_fail_1m=1.0 user_rps=0.0
+15:40:55 EVIDENCE saved for ApiErrorBudgetBurn firing
+15:41:07 STATE prom={'ApiErrorBudgetBurn': 'firing', 'ApiDown': 'firing'} alertmanager_active=['ApiDown', 'ApiErrorBudgetBurn'] pod_ready=[False] availability_5m=0.8976572133168927 readyz_fail_1m=1.0 user_rps=0.0
+15:41:08 EVIDENCE saved for ApiDown firing
+15:43:40 STATE prom={'ApiNoTraffic': 'pending', 'ApiDown': 'firing'} alertmanager_active=['ApiDown'] pod_ready=[False] availability_5m=None readyz_fail_1m=1.0 user_rps=0.0
+15:46:25 END OF HOLD {"t": "15:46:25", "prom_alerts": {"ApiNoTraffic": "pending", "ApiDown": "firing"}, "am_active": ["ApiDown"], "availability_5m": null, "readyz_fail_ratio_1m": 1.0, "user_rps_1m": 0.0, "pod_ready": [false]}
+15:46:25 RESTORE ALTER DATABASE lab ALLOW_CONNECTIONS true
+15:46:33 STATE prom={'ApiNoTraffic': 'pending', 'ApiDown': 'firing'} alertmanager_active=['ApiDown'] pod_ready=[True] availability_5m=None readyz_fail_1m=1.0 user_rps=0.0
+15:46:51 STATE prom={'ApiDown': 'firing'} alertmanager_active=['ApiDown'] pod_ready=[True] availability_5m=1.0 readyz_fail_1m=0.7777777777777778 user_rps=3.266666666666666
+15:47:10 STATE prom=none alertmanager_active=[] pod_ready=[True] availability_5m=1.0 readyz_fail_1m=0.1111111111111111 user_rps=5.5555555555555545
+15:47:15 RESOLVED (all Prometheus alerts inactive, Alertmanager empty, pod Ready)
+15:47:16 LOAD stopped

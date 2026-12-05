@@ -1,0 +1,22 @@
+SLO alert evidence, run slo-t1. One run, single samples, 2026-12-05, times UTC. Raw files in this directory.
+
+Setup: in-cluster load (kubectl exec into the lab-client pod, through Service api.lab.svc, about 6 req/s), Prometheus
+scrape and rule evaluation 15 s. Failure: ALTER DATABASE lab ALLOW_CONNECTIONS false + pg_terminate_backend.
+Postgres and the API pod were not restarted. Restored with ALLOW_CONNECTIONS true.
+
+15:36:24  load started. ApiNoTraffic fired at 15:36:26 (nothing had generated load yet) and cleared at 15:36:52.
+          This is the known "idle looks like unreachable" limitation, shown on purpose.
+15:38:21  INJECT.
+15:38:35  API pod NotReady (leaves the Service).
+15:38:54  ApiErrorBudgetBurn pending (5xx ratio over budget, availability 0.898).
+15:39:06  ApiDown pending (more than half of the /readyz probes failing).
+15:40:54  ApiErrorBudgetBurn FIRING (Alertmanager active).
+15:41:07  ApiDown FIRING (Alertmanager active).
+15:43:40  ApiErrorBudgetBurn is no longer active: user traffic stopped, the ratio went empty (availability None)
+          while the pod was STILL NotReady. This is the blind spot the review found. ApiDown stayed firing.
+15:46:25  RESTORE (outage held about 8 min).
+15:46:33  pod Ready again.
+15:47:10  ApiDown resolved (45 s after restore); Alertmanager list empty at 15:47:15.
+
+Not shown live: ApiLatencyBudgetBurn and ApiRequestsCanceledHigh did not fire in this run (no latency injection, no
+client timeouts). They are covered by promtool tests only (monitoring/tests/slo_test.yaml).

@@ -1,14 +1,22 @@
 # SLO rules for the transfer API. Tested by monitoring/tests/slo_test.yaml (make test-slo) and loaded into
 # Prometheus by `make monitoring`.
 #
-# SLO: availability 99.5% over 30 days (error budget 0.5%), starting value from the spec, not a customer contract.
-# Availability = 1 - (5xx / all) for the user-facing routes of job "api". What does NOT count, on purpose:
-#   - 400 (client error), 409 (insufficient funds) and 422 (invalid input) are legitimate business outcomes;
-#   - GET /healthz and GET /readyz are kubelet probes, not users;
-#   - GET /metrics is never recorded by the API at all (see internal/api/metrics.go);
-#   - requests whose client hung up (context.Canceled) are never in http_requests_total, only in
-#     http_requests_canceled_total, so a client disconnect during the incident does not look like an outage.
-# No traffic gives no sample (no data), not 100% and not 0%.
+# SLO: availability 99.5% (error budget 0.5%) and transfer latency p99 under 500 ms. Starting values from the plan,
+# not a customer contract. The window the lab can show is "since the series began" (2 days retention), not 30 days.
+#
+# What the SLI counts. Availability = 1 - 5xx/all over user-facing routes of job "api". Left out on purpose:
+#   - 400 (client error), 409 (insufficient funds) and 422 (invalid input): legitimate business outcomes;
+#   - GET /healthz, GET /readyz: kubelet probes, not users; GET /metrics is never recorded by the API at all;
+#   - route="unmatched" (404/405 for paths no route serves): a scanner flooding random URLs must not dilute real 5xx;
+#   - requests whose client hung up (context.Canceled): kept out of http_requests_total, counted in
+#     http_requests_canceled_total (see ApiRequestsCanceledHigh).
+#
+# What it CANNOT see, and which alert covers it:
+#   - slow answers with no 5xx (a CPU-burning process in the pod): ApiLatencyBudgetBurn;
+#   - the pod going NotReady: the Service drops it, user traffic stops, the 5xx ratio goes EMPTY instead of high, so
+#     ApiErrorBudgetBurn resolves while the outage continues: ApiDown (probe and target based, not traffic based);
+#   - clients that time out: they are excluded from the SLI by design: ApiRequestsCanceledHigh;
+#   - no traffic at all: a traffic-derived SLI cannot tell "idle" from "unreachable": ApiNoTraffic (a warning).
 groups:
   - name: slo
     interval: 15s
@@ -16,27 +24,38 @@ groups:
       - record: slo:availability:ratio_rate5m
         expr: |
           1 - (
-              (sum(rate(http_requests_total{job="api",code=~"5..",route!~"GET /(metrics|healthz|readyz)"}[5m])) or vector(0))
+              (sum(rate(http_requests_total{job="api",code=~"5..",route!~"GET /(metrics|healthz|readyz)|unmatched"}[5m])) or vector(0))
             /
-              (sum(rate(http_requests_total{job="api",route!~"GET /(metrics|healthz|readyz)"}[5m])) > 0)
+              (sum(rate(http_requests_total{job="api",route!~"GET /(metrics|healthz|readyz)|unmatched"}[5m])) > 0)
           )
 
-      # Remaining 30-day budget: 1 = untouched, 0 = spent, negative = SLO missed. Prometheus keeps only 2 days here
-      # (monitoring/prometheus-values.yaml), so in this lab the window is "since the series began", not a full 30 days.
+      # Remaining budget: 1 = untouched, 0 = spent, negative = SLO missed. Window = since the series began (retention 2 d).
       - record: slo:error_budget_remaining:ratio
         expr: |
           1 - (
               (
-                  (sum(increase(http_requests_total{job="api",code=~"5..",route!~"GET /(metrics|healthz|readyz)"}[30d])) or vector(0))
+                  (sum(increase(http_requests_total{job="api",code=~"5..",route!~"GET /(metrics|healthz|readyz)|unmatched"}[30d])) or vector(0))
                 /
-                  (sum(increase(http_requests_total{job="api",route!~"GET /(metrics|healthz|readyz)"}[30d])) > 0)
+                  (sum(increase(http_requests_total{job="api",route!~"GET /(metrics|healthz|readyz)|unmatched"}[30d])) > 0)
               ) / 0.005
           )
 
-      # Transfer latency SLO: p99 under 500 ms. Needs the le="0.5" bucket (internal/api/metrics.go).
+      # Transfer latency: p99 of POST /transfers. Needs the le="0.5" bucket (internal/api/metrics.go). The `and on()`
+      # drops the NaN histogram_quantile returns when no request completed in the window: no traffic is "no data".
       - record: slo:latency:p99_5m
         expr: |
           histogram_quantile(0.99, sum by (le) (rate(http_request_duration_seconds_bucket{job="api",route="POST /transfers"}[5m])))
+          and on() (sum(rate(http_request_duration_seconds_count{job="api",route="POST /transfers"}[5m])) > 0)
+
+      # Canceled (client gone or timed out) share of user-facing requests.
+      - record: slo:canceled:ratio_rate5m
+        expr: |
+          sum(rate(http_requests_canceled_total{job="api",route!~"GET /(metrics|healthz|readyz)|unmatched"}[5m]))
+          /
+          (
+              sum(rate(http_requests_canceled_total{job="api",route!~"GET /(metrics|healthz|readyz)|unmatched"}[5m]))
+            + sum(rate(http_requests_total{job="api",route!~"GET /(metrics|healthz|readyz)|unmatched"}[5m]))
+          )
 
       - alert: ApiErrorBudgetBurn
         expr: (1 - slo:availability:ratio_rate5m) > 0.005
@@ -46,4 +65,57 @@ groups:
           slo: availability
         annotations:
           summary: "API error budget is burning"
-          description: "5xx ratio over the last 5 minutes exceeds the 0.5% availability budget (SLO 99.5%). Business outcomes 400, 409 and 422 and canceled requests are not counted."
+          description: "5xx ratio over the last 5 minutes exceeds the 0.5% availability budget (SLO 99.5%). Business outcomes 400, 409 and 422, probes, unmatched paths and canceled requests are not counted."
+
+      # Slow but not failing (CPU burn, lock contention): the 5xx alert is blind to this.
+      - alert: ApiLatencyBudgetBurn
+        expr: slo:latency:p99_5m > 0.5
+        for: 2m
+        labels:
+          severity: page
+          slo: latency
+        annotations:
+          summary: "API p99 latency is over the 500 ms SLO"
+          description: "p99 of POST /transfers over the last 5 minutes exceeds 500 ms (latency SLO). Requests whose client gave up are not in this histogram: see ApiRequestsCanceledHigh."
+
+      # Black-box guard. A pod that fails readiness leaves the Service, so its 5xx never reach users' counters and
+      # ApiErrorBudgetBurn goes empty and resolves during a real outage. This alert does not depend on user traffic:
+      # it fires when the scrape target is missing or down, or when most kubelet /readyz probes of the last minute failed.
+      - alert: ApiDown
+        expr: |
+          sum(
+              absent(up{job="api"} == 1)
+            or
+              ((sum(rate(http_requests_total{job="api",route="GET /readyz",code!="200"}[1m])) / sum(rate(http_requests_total{job="api",route="GET /readyz"}[1m]))) > 0.5)
+          )
+        for: 2m
+        labels:
+          severity: page
+          slo: availability
+        annotations:
+          summary: "API is down or not ready"
+          description: "No healthy API target: the target is missing or down, or more than half of the /readyz probes over the last minute failed. A pod that fails readiness is removed from the Service, so no user traffic reaches it and the 5xx ratio goes empty instead of high; this alert is the guard against that false healthy."
+
+      # A traffic-derived SLI cannot tell an idle API from an unreachable one. A warning, not a page, and it WILL fire
+      # whenever nothing generates load: the incident run keeps scripts/load.sh running. Known limitation, not a defect.
+      - alert: ApiNoTraffic
+        expr: sum(rate(http_requests_total{job="api",route!~"GET /(metrics|healthz|readyz)|unmatched"}[5m])) == 0
+        for: 5m
+        labels:
+          severity: warning
+          slo: availability
+        annotations:
+          summary: "API receives no user traffic"
+          description: "No user-facing requests for 5 minutes. An SLI derived from traffic cannot tell an idle API from an unreachable one, so this also fires when nothing is generating load: the incident run keeps scripts/load.sh running. Known limitation of any traffic-derived SLI, not a defect."
+
+      # Canceled requests are excluded from the availability SLI (a client hangup is not an outage), but when many
+      # clients give up, usually the server is too slow to answer: a timeout-only failure is otherwise invisible.
+      - alert: ApiRequestsCanceledHigh
+        expr: slo:canceled:ratio_rate5m > 0.2
+        for: 2m
+        labels:
+          severity: warning
+          slo: latency
+        annotations:
+          summary: "Many API requests are canceled by their clients"
+          description: "More than 20% of requests over the last 5 minutes ended with the client gone (canceled or timed out). They are excluded from the availability SLI on purpose, but a flood of them during an incident usually means the server is too slow to answer."

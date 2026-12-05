@@ -17,11 +17,16 @@ func New(s store.Store) http.Handler {
 	mux := http.NewServeMux()
 	m := newMetrics()
 	mux.HandleFunc(metricsPattern, m.serve)
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+	// route registers a handler and pre-creates its metric series at 0 (see metrics.init).
+	route := func(pattern string, h http.HandlerFunc) {
+		mux.HandleFunc(pattern, h)
+		m.init(pattern)
+	}
+	route("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
 	// Liveness (/healthz) is process-only; readiness (/readyz) means "can reach the store".
-	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
+	route("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
 		if err := s.Ping(r.Context()); err != nil {
 			log.Printf("not ready: %v", err)
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "unavailable"})
@@ -29,7 +34,7 @@ func New(s store.Store) http.Handler {
 		}
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
-	mux.HandleFunc("POST /accounts", func(w http.ResponseWriter, r *http.Request) {
+	route("POST /accounts", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
 			Owner   string `json:"owner"`
 			Opening int64  `json:"opening"`
@@ -44,7 +49,7 @@ func New(s store.Store) http.Handler {
 		}
 		writeJSON(w, http.StatusOK, a)
 	})
-	mux.HandleFunc("GET /accounts/{id}", func(w http.ResponseWriter, r *http.Request) {
+	route("GET /accounts/{id}", func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
 		b, err := s.Balance(r.Context(), id)
 		if err != nil {
@@ -53,7 +58,7 @@ func New(s store.Store) http.Handler {
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"id": id, "balance": b})
 	})
-	mux.HandleFunc("POST /transfers", func(w http.ResponseWriter, r *http.Request) {
+	route("POST /transfers", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
 			From   string `json:"from"`
 			To     string `json:"to"`
@@ -68,7 +73,7 @@ func New(s store.Store) http.Handler {
 		}
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
-	mux.HandleFunc("POST /diag", diag) // implementation chosen by build tag
+	route("POST /diag", diag) // implementation chosen by build tag
 	return m.middleware(mux)
 }
 
