@@ -14,7 +14,7 @@ What this run does not show: stage 4 (use of cloud credentials found in the pod)
 
 Measured by the lab's own SLI, the incident window (stage-1 start to the restore check, 563 s) had about 20 5xx responses out of about 2683 user requests, a 0.730 % 5xx ratio against the 0.5 % budget ratio. That is a property of the window, not a monthly budget figure (the cluster's cumulative budget series was already far below zero from earlier test outages; see `evidence/r1/summary.md`, "Error budget").
 
-All of the 5xx came from the containment step, not from the attack: availability was exactly 1.0 on every poll until 18:04:44 and first fell at 18:04:49, right after the old pod's database sessions were terminated and before `v2` was Ready (`evidence/r1/sli.tsv`). The CPU burn alone degraded latency (p99 about 0.94 to 0.99 s before the cut) but produced no errors. No data was lost or corrupted: Postgres was never restarted and the money invariant is covered by tests (not by this run).
+All of the 5xx came from the containment step, not from the attack: availability was exactly 1.0 on every poll until 18:04:44 and first fell at 18:04:49, after the old pod's database sessions were terminated at 18:04:29.6 (`evidence/r1/sli.tsv`; the 5-minute availability metric only shows the effect on the next poll, 15 s scrape plus rule evaluation, so the 18:04:49 sample is when it became visible, not when the errors began). The CPU burn alone degraded latency (the 5-minute p99 of `POST /transfers` was 0.02 to 0.03 s for the first 30 s of the burn, first passed the 0.5 s SLO at 18:02:05, and peaked at 0.98 s before the cut, per `sli.tsv`) but produced no 5xx. No data check was made in this run. The scripted attacker did not touch the data, and Postgres was not restarted during the run (it shows one restart from before it, in `final-state.txt`), but transfers that failed during the session cut were never reconciled. Transfer integrity is covered by unit and integration tests, not by this run.
 
 ## Timeline
 
@@ -33,26 +33,26 @@ Times are from `evidence/r1/timeline.jsonl` and `summary.md`. `+s` is seconds af
 | 18:04:16.609 | +230.9 | Containment starts (the scripted responder had been waiting for the alert) | `timeline.jsonl` |
 | 18:04:21 to 18:04:29 | +235.7 to +243.9 | `v2` built, signed and pushed; the database password is rotated; the Secret is patched; the old database sessions are terminated | `recovery.txt` |
 | 18:04:48 | +262.4 | Old pod gone | `timeline.jsonl` |
-| 18:04:49 | +263 | Availability first drops (the cost of cutting sessions before `v2` is Ready); `ApiErrorBudgetBurn` pending | `sli.tsv`, `summary.md` |
+| 18:04:49 | +263 | Availability first shows the drop (metric lag after the sessions were cut at +244 s); `ApiErrorBudgetBurn` pending | `sli.tsv`, `summary.md` |
 | 18:04:59.547 | +273.8 | Containment done: `v2` serving, old credential dead, smoke passes | `timeline.jsonl`, `recovery.txt` |
 | 18:06:49 | +383 | `ApiErrorBudgetBurn` firing (pending plus `for: 2m`) | `summary.md` |
 | 18:09:35.992 | +550.3 | Restore: SLO signals back inside budget on two polls at least 10 s apart (back-dated to the first) | `summary.md` |
 
 ## What went well
 
-- **Detection was immediate for the scripted attack.** The lab's own Falco rule fired 0.018 s after the injection. The stock Falco shell rule would not have fired: it needs a TTY, and a shell started through the injection has none (`docs/spikes/02-falco.md`). This is a sensor-latency floor, not attacker dwell time or time to a human.
-- **The attacker's second move was refused on its merits.** Both pods were denied by Kyverno with a clear reason each, and the policies were checked from the attacker's side with signed-but-hardening-violating and hardened-but-unsigned images, so neither policy hides behind the other (`docs/decisions.md`).
-- **Containment was proven by behaviour, not by configuration.** The recovery script opens a simulated session with the old password, terminates it, shows the old password is rejected on a real TCP login and the new one works, and shows no session from the old pod's address remains (`evidence/r1/recovery.txt`).
+- **Detection was immediate for the scripted attack.** The lab's own Falco rule fired 0.018 s after the injection (the alert was logged by Falcosidekick; no person was notified, because delivery to a human was never exercised). The stock Falco shell rule would not have fired: it needs a TTY, and a shell started through the injection has none (`docs/spikes/02-falco.md`). This is a sensor-latency floor, not attacker dwell time or time to a human.
+- **The attacker's second move was refused on its merits.** Both pods were denied by Kyverno, each by a different policy and with its own reason: the unsigned image by `verify-signature` and the privileged pod by `pod-hardening` (`kyverno-unsigned.txt`, `kyverno-privileged.txt`). `scripts/demo-admission.sh` asserts each deny reason separately, which is what shows neither policy is hiding behind the other.
+- **Containment was checked by behaviour for the database side (the session, login and no-sessions-from-the-old-pod checks), and by pod age and the Secret for the claim that no pod still carries the old password.** The recovery script opens a simulated session with the old password, terminates it, shows the old password is rejected on a real TCP login and the new one works, and shows no session from the old pod's address remains (`evidence/r1/recovery.txt`).
 - **The monitoring caught a failure the first version of the alerts would have missed.** An earlier version of the SLO alert resolved while a pod was still NotReady, because a NotReady pod leaves the Service and the traffic-derived ratio goes empty; `ApiDown` was added for that and `ApiLatencyBudgetBurn` for slow-but-not-erroring requests. The latter fired live in this run.
 
 ## What went badly, and what was learned
 
-1. **Containment cost availability.** The script cuts the old pod's database sessions before `v2` is Ready, on purpose (cut the attacker first). Legitimate requests failed from the first drop in availability (18:04:49) until containment finished at 18:04:59.5, about 10 s. The evidence has no separate mark for when `v2` began serving, so this is bounded by those two marks, not measured. That is the whole 0.730 % window ratio. A real service would weigh this against a short period of attacker access; this lab chose to cut first and recorded the cost.
-2. **The headline MTTR is mostly a wait.** Of the 550.3 s, 230.9 s is the scripted responder deliberately holding the attack to observe `ApiLatencyBudgetBurn`, 42.9 s is the fix, and 276.4 s is the 5-minute SLO window draining. Quoting 550 s as "time to recover" would be wrong. The `restore` mark is back-dated to the first of two passing polls, and the definition is in `summary.md`.
+1. **Containment cost availability.** The script cuts the old pod's database sessions before the old pod is gone, on purpose (cut the attacker first). Legitimate requests that reached the old pod failed from the cut (18:04:29.6) until the old pod left the pod list (between 18:04:44 and the `old-pod-gone` mark at 18:04:48.1), roughly 15 to 19 s. The `v2` pod was already Ready at 18:04:39 (pod table in `summary.md`), so part of that time both pods existed. The exact error duration was not measured: there is no per-request record of which pod served a request, and the 5-minute availability metric smooths it. This is the source of the whole 0.730 % window ratio. A real service would weigh this against a short period of attacker access; this lab chose to cut first and recorded the cost.
+2. **The headline MTTR is mostly a wait.** Of the 550.3 s, 230.9 s is the time from the attack start to the start of containment (66.5 s of stages 1 to 3, then 164.5 s during which the scripted responder deliberately waited to observe `ApiLatencyBudgetBurn`), 42.9 s is the fix, and 276.4 s is the 5-minute SLO window draining. Quoting 550 s as "time to recover" would be wrong. The `restore` mark is back-dated to the first of two passing polls, and the definition is in `summary.md`.
 3. **One error alert fired after the fix.** `ApiErrorBudgetBurn` reached firing 109 s after containment finished, because its 5-minute window still held the errors from the session cut, plus `for: 2m`. It was not a failure of the fix, but a reader of an alert feed would see it and need that explanation.
 4. **The stage-3 control depends on the lab's own rule, not on a cloud service.** The outbound connection is stopped by the lab's NetworkPolicy; before the policy the same connection worked (`evidence/t2/stage3.txt` and `evidence/r1/stage3.txt`). Pods in this cluster do have general outbound internet, which an earlier note in the repo got wrong and later corrected (`docs/spikes/01-cluster-networkpolicy.md`).
 5. **The detector has known gaps** (written down, not fixed): a shell builtin can read an environment variable without starting a process, so only the injected `sh` itself is visible; DNS exfiltration through an allowed port and tunnelling through the Postgres Service are not detected; any `Lab API*` alert counts as detection, so a stray `kubectl exec` during a measured run would count; and a CPU-starved pod that cannot answer probes may be visible to no alert (`docs/decisions.md`, "Falco detector limits and known gaps" and "Unresponsive pod").
-6. **A detection rule once had a hole.** An exemption regex over `proc.cmdline` that was not length-bounded could be bypassed by a padded payload, because Falco truncates the field at about 4096 bytes. Found in review, fixed by bounding the host to 253 characters, and re-tested at padded sizes up to 60000.
+6. **A detection rule once had a hole.** An exemption regex over `proc.cmdline` that was not length-bounded could be bypassed by a padded payload, because Falco truncates the field at about 4096 bytes. Found in review, fixed by bounding the host to 253 characters. It was re-tested live at padded sizes during that fix, but there is no committed test or fixture for it, so this is a statement by the author, not evidence in the repo.
 
 ## Root cause
 
@@ -62,7 +62,7 @@ In a real incident the question would be why such an endpoint existed, who could
 
 ## Corrective actions
 
-Done in this repo, with where to see it:
+Already in place in this repo (several predate this run and were added after earlier test runs and reviews, not after this incident), with where to see it:
 
 | Action | Where |
 |---|---|
@@ -70,7 +70,7 @@ Done in this repo, with where to see it:
 | Rotate the DB credential and terminate old sessions as part of recovery | `scripts/recover.sh`, `evidence/r1/recovery.txt` |
 | Alert on slow-but-not-failing requests and on a down pod independent of traffic | `monitoring/rules.yaml`, `monitoring/tests/slo_test.yaml` |
 | Bound detection exemptions against field truncation | `falco/rules.yaml` |
-| Make the weakness un-shippable by gate | `make check-images`, CI job `image build + check-images` |
+| A regression that puts the weakness into `v2` fails CI | `make check-images`, CI job `image build + check-images` |
 
 Not done, and worth doing next (these are suggestions, not commitments):
 
@@ -81,7 +81,7 @@ Not done, and worth doing next (these are suggestions, not commitments):
 
 ## Not covered
 
-- **Stage 4, use of credentials found in the pod.** Not run. No cloud half exists that could be proven: the author's Azure for Students account sits in a university tenant whose Conditional Access blocks the Azure CLI and which disabled Cloud Shell, so nothing could be applied. Any Terraform for it is written and statically checked only, never applied. Nothing about cloud identity is proven by this lab.
+- **Stage 4, use of credentials found in the pod.** Not run. No cloud half was built or proven, and no cloud resource exists for this lab. The README's stage table and `summary.md` describe the planned design in AWS terms; the author later found they could not apply cloud infrastructure from a university-managed account, so that design may be re-expressed for another provider, written and statically checked but never applied. Nothing about cloud identity is proven by this lab.
 - **Stage 6 is this document.** It is derived from evidence, not from a second run.
 - **Telegram delivery** and `ApiRequestsCanceledHigh` and `ApiDown` firing live were not exercised.
 - **Human response time.** The responder is a script.
