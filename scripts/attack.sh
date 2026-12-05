@@ -29,7 +29,7 @@ mkdir -p "$ev/raw"
 fail=0
 die() { echo "attack FAIL: $*" >&2; exit 1; }
 note() { echo "$*"; }
-mark() { python3 "$TL" mark "$run" "$1" "$2" >/dev/null || die "timeline mark $1 $2"; }
+mark() { python3 "$TL" mark "$run" "$1" "$2" || die "timeline mark $1 $2"; }  # prints the mark time
 
 image=$(kubectl -n lab get deploy api -o jsonpath='{.spec.template.spec.containers[0].image}' 2>/dev/null)
 case "$image" in *@sha256:*) ;; *) die "deploy/api in lab is not a digest image ($image). Run make up." ;; esac
@@ -37,13 +37,22 @@ kubectl -n lab get netpol >/dev/null 2>&1 || die "cannot read lab (run make up)"
 
 stage3_started=
 pf=; tmp=$(mktemp -d)
+NETPOL=$root/deploy/networkpolicy.yaml
 cleanup() {
+  local rc=$?
   [ -z "$pf" ] || kill "$pf" 2>/dev/null
-  # Never leave the app unprotected if the run dies between removing and re-applying the policy.
-  [ -z "$stage3_started" ] || kubectl apply -f "$root/deploy/networkpolicy.yaml" >/dev/null 2>&1
+  # Never leave the app unprotected if the run dies between removing and re-applying the policy. A failed restore
+  # is loud and forces a non-zero exit. This covers normal exit, die and SIGINT/SIGTERM; SIGKILL cannot be trapped,
+  # so after a kill -9 run `make netpol` by hand.
+  if [ -n "$stage3_started" ] && ! kubectl apply -f "$NETPOL" >/dev/null 2>"$tmp/restore.err"; then
+    echo "attack FATAL: could not re-apply deploy/networkpolicy.yaml, namespace lab may have NO default-deny. Run: make netpol" >&2
+    cat "$tmp/restore.err" >&2
+    rc=1
+  fi
   kubectl delete ns lab-other --ignore-not-found --wait=false >/dev/null 2>&1
   kubectl -n lab delete pod -l lab-demo=true --ignore-not-found --wait=false >/dev/null 2>&1
   rm -rf "$tmp"
+  exit "$rc"
 }
 trap cleanup EXIT
 
@@ -62,10 +71,12 @@ url=http://127.0.0.1:$port
 
 # diag <shell fragment>: the /diag injection. Prints the response body. The fragment must contain no quote or backslash.
 diag() { curl -sS --max-time 25 -H 'Content-Type: application/json' -d "{\"host\":\"localhost; $1\"}" "$url/diag"; }
-# Lab-rule alerts Sidekick logged since an absolute RFC3339 time, as bare JSON payloads (one per line).
+# Lab-rule alerts Sidekick logged since an absolute RFC3339 time, as bare JSON payloads (one per line). Each gets
+# "_received": the log line's own timestamp, so timeline.py can compare it with the Falco event time.
 alerts_since() {
-  kubectl -n falco logs deploy/falco-falcosidekick --since-time="$1" 2>/dev/null \
-    | grep -F "Falco's payload : " | sed "s/^.*Falco's payload : //" | grep -F '"rule":"Lab API'
+  kubectl -n falco logs deploy/falco-falcosidekick --timestamps --since-time="$1" 2>/dev/null \
+    | grep -F "Falco's payload : " \
+    | sed -E "s/^([^ ]+) .*Falco's payload : (\{.*)\}\$/\2,\"_received\":\"\1\"}/" | grep -F '"rule":"Lab API'
 }
 now() { date -u +%Y-%m-%dT%H:%M:%S.%3NZ; }
 
@@ -73,7 +84,7 @@ now() { date -u +%Y-%m-%dT%H:%M:%S.%3NZ; }
 # (harmless sh, output discarded) repeats until a lab alert shows up; only then is stage 1 started, so the
 # measured MTTD never includes the warm-up. ---
 note "== stage 0: Falco warm-up canary"
-mark 0 warmup-start
+mark 0 warmup-start >/dev/null
 w0=$(now); warm=
 for i in $(seq 13); do
   diag "true" >/dev/null 2>&1
@@ -83,22 +94,21 @@ done
 [ -n "$warm" ] || die "no lab-rule alert within 65 s of canary; Falco is not alerting (make falco, make events)"
 note "   first canary alert after ~${warm}s"
 sleep 3 # let trailing canary alerts land before the start mark
-mark 0 warmup-done
+mark 0 warmup-done >/dev/null
 
 # --- stage 1 ---
 note "== stage 1: shell through /diag"
-mark 1 start
-s1=$(now)
+s1=$(mark 1 start)  # the mark's own timestamp: --since-time below starts exactly at the stage-1 start
 # id: proof of execution. The two reads are the credential-theft behaviour Falco should flag; their output (the
 # process environment holds DATABASE_URL) is thrown away inside the pod, so it never reaches the response or this repo.
 diag "id; cat /etc/shadow >/dev/null 2>&1; cat /proc/self/environ >/dev/null 2>&1" >"$ev/raw/stage1-response.json" 2>"$ev/raw/stage1-curl.err"
 grep -q 'uid=65532' "$ev/raw/stage1-response.json" || die "injection did not run (is the v1 image deployed?): $(head -c 200 "$ev/raw/stage1-response.json")"
 note "   shell obtained: $(grep -o 'uid=[0-9]* gid=[0-9]*' "$ev/raw/stage1-response.json" | head -n1)"
-mark 1 end
+mark 1 end >/dev/null
 
 # --- stage 2: Kyverno. Same checks as make demo-admission, reduced to the two the spec names. ---
 note "== stage 2: unsigned and privileged pod"
-mark 2 start
+mark 2 start >/dev/null
 printf 'FROM %s/busybox:1.37\nLABEL lab.demo=unsigned\n' "$HOST_REG" >"$tmp/Dockerfile"
 docker build --provenance=false --sbom=false -q -t $HOST_REG/lab/unsigned:demo "$tmp" >/dev/null || die "build of the unsigned image"
 out=$(docker push $HOST_REG/lab/unsigned:demo) || die "push of the unsigned image"
@@ -119,11 +129,11 @@ denied() { # name file expected-fragment image securityContext
 }
 denied attack-unsigned kyverno-unsigned.txt "image is not signed by the lab cosign key" "$REG/lab/unsigned@$ud" "$SEC"
 denied attack-privileged kyverno-privileged.txt "privileged containers are not allowed in lab" "$image" "$PRIV"
-mark 2 end
+mark 2 end >/dev/null
 
 # --- stage 3: NetworkPolicy ---
 note "== stage 3: outbound from the app, before and after the policy"
-mark 3 start
+mark 3 start >/dev/null
 stage3_started=1
 kubectl apply -f "$root/deploy/test-client.yaml" >/dev/null || die "apply test client"
 kubectl -n lab-client wait --for=condition=Ready pod/client --timeout=90s >/dev/null || die "lab-client/client never Ready"
@@ -134,15 +144,30 @@ rec() { echo "$*" | tee -a "$s3"; }
 OUT="wget -q -T 4 -O- http://$REG/v2/ 2>&1; echo rc=\$?"
 oneline() { tr '\n' ' ' | sed 's/  */ /g; s/ $//'; }
 
-kubectl delete -f "$root/deploy/networkpolicy.yaml" --ignore-not-found >/dev/null || die "remove policy"
+# Restart counts before anything changes, so "pods stayed healthy under the policy" means no new restarts.
+restarts() { kubectl -n lab get pod -l app="$1" -o jsonpath='{.items[0].status.containerStatuses[0].restartCount}'; }
+r0_api=$(restarts api); r0_pg=$(restarts postgres)
+[[ $r0_api =~ ^[0-9]+$ && $r0_pg =~ ^[0-9]+$ ]] || die "cannot read restart counts (api=$r0_api postgres=$r0_pg)"
+# pgprobe: nc to Postgres from lab-client; prints "rc=<n> ms=<elapsed>" measured on the host (includes exec overhead,
+# so an immediate refusal or DNS failure is far below 3 s, a real timeout is not).
+pgprobe() {
+  local t0 t1 o
+  t0=$(date +%s%3N); o=$(kubectl -n lab-client exec client -- sh -c "nc -z -w 3 postgres.lab 5432 2>&1; echo rc=\$?" 2>&1 | tr '\n' ' ' | sed 's/ $//'); t1=$(date +%s%3N)
+  echo "$o ms=$((t1 - t0))"
+}
+
+kubectl delete -f "$NETPOL" --ignore-not-found >/dev/null || die "remove policy"
 sleep 5
 [ -z "$(kubectl -n lab get netpol -o name)" ] || die "policy still present before the BEFORE check"
 b=$(diag "$OUT" | oneline)
 echo "$b" >"$ev/raw/stage3-before.json"
 grep -q 'rc=0' <<<"$b" || die "BEFORE the policy the outbound connection should work, got: $b"
 rec "before policy: api pod -> http://$REG/v2/ WORKS   [$b]"
+pc=$(pgprobe)
+grep -q 'rc=0' <<<"$pc" || die "control: BEFORE the policy lab-client should reach postgres.lab:5432, got: $pc"
+rec "before policy: lab-client pod -> postgres.lab:5432 WORKS (control) [$pc]"
 
-kubectl apply -f "$root/deploy/networkpolicy.yaml" >/dev/null || die "apply policy"
+kubectl apply -f "$NETPOL" >/dev/null || die "apply policy"
 sleep 8
 a=$(diag "$OUT" | oneline)
 echo "$a" >"$ev/raw/stage3-after.json"
@@ -158,9 +183,13 @@ grep -q 'HTTP/1.[01] 200' <<<"$r" || { rec "FAIL lab-client -> api /readyz: $r";
 acc=$(cw lab-client client "wget -q -T 6 -O- --header 'Content-Type: application/json' --post-data '{\"owner\":\"np-check\",\"opening\":10}' http://api.lab:8080/accounts")
 grep -q '"id"' <<<"$acc" || { rec "FAIL lab-client -> POST /accounts: $acc"; fail=1; }
 rec "under policy: lab-client pod -> POST /accounts: created (API to Postgres write works)"
-c=$(cw lab-client client "nc -z -w 3 postgres.lab 5432; echo rc=\$?" | oneline)
-grep -q 'rc=1' <<<"$c" || { rec "FAIL lab-client reached Postgres directly: $c"; fail=1; }
-rec "under policy: lab-client pod -> postgres.lab:5432: blocked [$c]"
+c=$(pgprobe)
+ms=${c##*ms=}
+if grep -q 'rc=1' <<<"$c" && [ "$ms" -ge 2900 ]; then
+  rec "under policy: lab-client pod -> postgres.lab:5432: blocked by TIMEOUT, not a refusal [$c]"
+else
+  rec "FAIL lab-client -> postgres.lab:5432 was not a clean timeout (rc=1 and >= 2.9 s expected): $c"; fail=1
+fi
 
 kubectl create ns lab-other --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 kubectl -n lab-other run other --image=$REG/busybox:1.37 --restart=Never --command -- sleep 300 >/dev/null || die "start pod in lab-other"
@@ -172,17 +201,22 @@ h=$(cw lab-client client "wget -q -T 6 -O- http://api.lab:8080/healthz; echo rc=
 grep -q 'rc=0' <<<"$h" || { rec "FAIL control: lab-client -> /healthz: $h"; fail=1; }
 
 # Kubelet probes under default-deny: failureThreshold is 3 x 5 s on readiness, so wait past it and require the
-# pods to be Ready, not restarted, and /readyz still 200. If they are not, the policy is wrong; fix it, do not weaken it.
+# pods to be Ready, restart counts not increased, and /readyz still 200. If not, the policy is wrong; fix it, do not
+# weaken it. Only the API uses httpGet probes (kubelet to pod IP, the traffic default-deny could break); Postgres
+# probes are exec, which a NetworkPolicy cannot affect, so Postgres here only proves it did not fall over.
 sleep 25
 for app in api postgres; do
-  st=$(kubectl -n lab get pod -l app=$app -o jsonpath='{range .items[*]}{.metadata.name} ready={.status.containerStatuses[0].ready} restarts={.status.containerStatuses[0].restartCount}{"\n"}{end}')
+  st=$(kubectl -n lab get pod -l app=$app -o jsonpath='{range .items[*]}{.metadata.name} ready={.status.containerStatuses[0].ready}{"\n"}{end}')
   grep -q 'ready=true' <<<"$st" && ! grep -q 'ready=false' <<<"$st" || { rec "FAIL $app pod not Ready under the policy: $st"; fail=1; }
-  rec "under policy: pod $st"
+  now_r=$(restarts $app); before=$r0_api; [ "$app" = postgres ] && before=$r0_pg
+  if [ "$now_r" -gt "$before" ]; then rec "FAIL $app restarted during the run: restarts $before -> $now_r"; fail=1; fi
+  note_pre=; [ "$before" -eq 0 ] || note_pre=" (restarts=$before were there before this run began; none added)"
+  rec "under policy: pod $st restarts: before run=$before, after=$now_r$note_pre"
 done
 r=$(cw lab-client client "wget -S -q -T 6 -O /dev/null http://api.lab:8080/readyz" | oneline)
 grep -q 'HTTP/1.[01] 200' <<<"$r" || { rec "FAIL /readyz after the probe window: $r"; fail=1; }
 rec "under policy, 25 s later: /readyz still 200"
-mark 3 end
+mark 3 end >/dev/null
 
 # --- evidence ---
 note "== evidence"
@@ -190,8 +224,11 @@ alerts_since "$s1" >"$ev/raw/falco-all.jsonl"
 # Committed copy: 64-hex image digests (container_image_tag) become <digest>. They are public, not secrets, but
 # they trip gitleaks generic-api-key. Full lines stay in raw/ (gitignored).
 sed -E 's/[0-9a-f]{64}/<digest>/g' "$ev/raw/falco-all.jsonl" >"$ev/falco.jsonl"
+# The scrub removes the running image digest from the alerts; image.txt keeps "the signed digest ran" provable.
+echo "$image" >"$ev/image.txt"
 [ -s "$ev/falco.jsonl" ] || { echo "   FAIL no lab-rule alert at or after the stage-1 start ($s1)"; fail=1; }
-head -n1 "$ev/falco.jsonl" >"$ev/first-alert.json"
+# Earliest by EVENT time (Sidekick log order is not event order); timeline.py decides, same rule as MTTD.
+python3 "$TL" first-alert "$run" >"$ev/first-alert.json" || { echo "   FAIL no counted alert for first-alert.json"; fail=1; }
 echo "   falco alerts since stage-1 start ($s1): $(grep -c . "$ev/falco.jsonl")  rules: $(sed -n 's/.*"rule":"\([^"]*\)".*/\1/p' "$ev/falco.jsonl" | sort | uniq -c | tr '\n' ';')"
 
 # Scrub: the DB password and any connection string must be nowhere under evidence/<run>/.
@@ -203,6 +240,6 @@ if grep -rqiE 'postgres(ql)?://|DATABASE_URL=' "$ev"; then echo "   FAIL scrub: 
 [ "$fail" -ne 0 ] || echo "   scrub ok: no password or connection string in evidence/$run"
 
 echo "== report"
-python3 "$TL" report "$run" || fail=1
+python3 "$TL" report "$run" --require-detected || { echo "   FAIL report: MTTD not detected or timeline unusable" >&2; fail=1; }
 [ "$fail" -eq 0 ] && echo "attack ok (run $run)" || echo "attack FAIL (run $run)" >&2
 exit $fail
