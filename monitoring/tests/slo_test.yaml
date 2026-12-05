@@ -1,0 +1,131 @@
+# promtool unit tests for monitoring/rules.yaml. Run: make test-slo (pinned Prometheus image, no host install).
+# Series step is 15 s. One 200-series at +20 per step is ~80 req/min.
+rule_files:
+  - ../rules.yaml
+
+evaluation_interval: 15s
+
+tests:
+  # --- 1. healthy, then ~5% 5xx. The alert fires only in the second part, and clears after it. ---
+  # errors: 0 for 20 min (81 samples), then +1 per step (1 error per 21 requests = 4.8%) for 20 min, then flat.
+  - interval: 15s
+    input_series:
+      - series: 'http_requests_total{job="api",route="POST /transfers",code="200"}'
+        values: '0+20x240'
+      - series: 'http_requests_total{job="api",route="POST /transfers",code="500"}'
+        values: '0x80 1+1x79 80x80'
+    promql_expr_test:
+      - expr: slo:availability:ratio_rate5m
+        eval_time: 15m
+        exp_samples:
+          - labels: 'slo:availability:ratio_rate5m'
+            value: 1
+      - expr: slo:availability:ratio_rate5m
+        eval_time: 35m
+        exp_samples:
+          - labels: 'slo:availability:ratio_rate5m'
+            value: 0.9523809523809523   # 20 ok / (20 ok + 1 error)
+    alert_rule_test:
+      - {eval_time: 10m, alertname: ApiErrorBudgetBurn, exp_alerts: []}
+      - {eval_time: 19m, alertname: ApiErrorBudgetBurn, exp_alerts: []}
+      # 1 minute into the errors: ratio is over budget but `for: 2m` has not elapsed (pending, not firing).
+      - {eval_time: 21m, alertname: ApiErrorBudgetBurn, exp_alerts: []}
+      - eval_time: 25m
+        alertname: ApiErrorBudgetBurn
+        exp_alerts:
+          - exp_labels: {severity: page, slo: availability}
+            exp_annotations:
+              summary: "API error budget is burning"
+              description: "5xx ratio over the last 5 minutes exceeds the 0.5% availability budget (SLO 99.5%). Business outcomes 400, 409 and 422 and canceled requests are not counted."
+      - eval_time: 39m
+        alertname: ApiErrorBudgetBurn
+        exp_alerts:
+          - exp_labels: {severity: page, slo: availability}
+            exp_annotations:
+              summary: "API error budget is burning"
+              description: "5xx ratio over the last 5 minutes exceeds the 0.5% availability budget (SLO 99.5%). Business outcomes 400, 409 and 422 and canceled requests are not counted."
+      # Errors stop at 40 min; the 5-minute window drains and the alert resolves.
+      - {eval_time: 47m, alertname: ApiErrorBudgetBurn, exp_alerts: []}
+      - {eval_time: 55m, alertname: ApiErrorBudgetBurn, exp_alerts: []}
+
+  # --- 2. A burst of 409, 422 and 400 is NOT budget burn: half of all traffic, for 30 minutes, never fires. ---
+  - interval: 15s
+    input_series:
+      - series: 'http_requests_total{job="api",route="POST /transfers",code="200"}'
+        values: '0+20x120'
+      - series: 'http_requests_total{job="api",route="POST /transfers",code="409"}'
+        values: '0+10x120'
+      - series: 'http_requests_total{job="api",route="POST /transfers",code="422"}'
+        values: '0+5x120'
+      - series: 'http_requests_total{job="api",route="POST /transfers",code="400"}'
+        values: '0+5x120'
+    promql_expr_test:
+      - expr: slo:availability:ratio_rate5m
+        eval_time: 20m
+        exp_samples:
+          - labels: 'slo:availability:ratio_rate5m'
+            value: 1
+    alert_rule_test:
+      - {eval_time: 5m, alertname: ApiErrorBudgetBurn, exp_alerts: []}
+      - {eval_time: 10m, alertname: ApiErrorBudgetBurn, exp_alerts: []}
+      - {eval_time: 20m, alertname: ApiErrorBudgetBurn, exp_alerts: []}
+      - {eval_time: 29m, alertname: ApiErrorBudgetBurn, exp_alerts: []}
+
+  # --- 3. Probes, scrapes, canceled requests and other jobs never burn budget, even if they fail massively. ---
+  - interval: 15s
+    input_series:
+      - series: 'http_requests_total{job="api",route="POST /transfers",code="200"}'
+        values: '0+20x120'
+      - series: 'http_requests_total{job="api",route="GET /readyz",code="503"}'
+        values: '0+50x120'
+      - series: 'http_requests_total{job="api",route="GET /healthz",code="500"}'
+        values: '0+50x120'
+      - series: 'http_requests_total{job="api",route="GET /metrics",code="500"}'
+        values: '0+50x120'
+      - series: 'http_requests_canceled_total{job="api",route="POST /transfers"}'
+        values: '0+50x120'
+      - series: 'http_requests_total{job="other",route="POST /transfers",code="500"}'
+        values: '0+50x120'
+    promql_expr_test:
+      - expr: slo:availability:ratio_rate5m
+        eval_time: 20m
+        exp_samples:
+          - labels: 'slo:availability:ratio_rate5m'
+            value: 1
+    alert_rule_test:
+      - {eval_time: 15m, alertname: ApiErrorBudgetBurn, exp_alerts: []}
+      - {eval_time: 29m, alertname: ApiErrorBudgetBurn, exp_alerts: []}
+
+  # --- 4. No traffic at all is "no data", not an outage and not a page. ---
+  - interval: 15s
+    input_series:
+      - series: 'http_requests_total{job="api",route="POST /transfers",code="200"}'
+        values: '5x120'
+    promql_expr_test:
+      - expr: slo:availability:ratio_rate5m
+        eval_time: 20m
+        exp_samples: []
+    alert_rule_test:
+      - {eval_time: 20m, alertname: ApiErrorBudgetBurn, exp_alerts: []}
+
+  # --- 5. Only 5xx counts: every 5xx code burns budget, and a total outage (100% errors) fires. ---
+  - interval: 15s
+    input_series:
+      - series: 'http_requests_total{job="api",route="POST /transfers",code="502"}'
+        values: '0+10x120'
+      - series: 'http_requests_total{job="api",route="GET /accounts/{id}",code="503"}'
+        values: '0+10x120'
+    promql_expr_test:
+      - expr: slo:availability:ratio_rate5m
+        eval_time: 20m
+        exp_samples:
+          - labels: 'slo:availability:ratio_rate5m'
+            value: 0
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: ApiErrorBudgetBurn
+        exp_alerts:
+          - exp_labels: {severity: page, slo: availability}
+            exp_annotations:
+              summary: "API error budget is burning"
+              description: "5xx ratio over the last 5 minutes exceeds the 0.5% availability budget (SLO 99.5%). Business outcomes 400, 409 and 422 and canceled requests are not counted."

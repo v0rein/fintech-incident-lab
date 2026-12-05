@@ -1,7 +1,8 @@
 # NetworkPolicy for namespace lab: default-deny both directions, then only what the app needs.
 # kindnet (the kind default CNI) enforces it (docs/spikes/01-cluster-networkpolicy.md).
 # Kubelet probe traffic must survive default-deny; scripts/attack.sh stage 3 checks the pods stay Ready.
-# Task 11 reuses the `monitoring` ingress allow below for Prometheus scraping.
+# Prometheus (namespace `monitoring`, pod labels below) may scrape the API on 8080; nothing else in `monitoring` may.
+# `monitoring` itself has no NetworkPolicy: only `lab` is default-deny, so Prometheus egress to the pod network is open.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata: {name: default-deny, namespace: lab}
@@ -20,7 +21,14 @@ spec:
   ingress:
     - from:
         - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: lab-client}}
+        # Prometheus scrape: namespace AND pod in ONE list entry (an AND). Any other pod in `monitoring` is denied.
+        # Labels are the prometheus chart's server pod labels (PROMETHEUS_CHART_VERSION in tools.env).
         - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: monitoring}}
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+              app.kubernetes.io/component: server
+              app.kubernetes.io/instance: prometheus
       ports: [{protocol: TCP, port: 8080}]
   egress:
     - to: [{podSelector: {matchLabels: {app: postgres}}}]
