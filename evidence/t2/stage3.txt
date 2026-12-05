@@ -1,9 +1,10 @@
 before policy: api pod -> http://kind-registry:5000/v2/ WORKS   [{"output":"::1 localhost localhost\n{}rc=0\n"}]
+before policy: lab-client pod -> postgres.lab:5432 WORKS (control) [rc=0 ms=558]
 after policy:  api pod -> http://kind-registry:5000/v2/ TIMED OUT   [{"output":"::1 localhost localhost\nwget: download timed out\nrc=1\n"}]
 under policy: lab-client pod -> api.lab:8080/readyz: 200 (reaches the API, and the API reaches Postgres)
 under policy: lab-client pod -> POST /accounts: created (API to Postgres write works)
-under policy: lab-client pod -> postgres.lab:5432: blocked [rc=1]
+under policy: lab-client pod -> postgres.lab:5432: blocked by TIMEOUT, not a refusal [rc=1 ms=3681]
 under policy: unrelated namespace lab-other -> api.lab:8080/healthz: blocked [wget: download timed out rc=1]
-under policy: pod api-854c54dfb5-rbbrv ready=true restarts=0
-under policy: pod postgres-64488f74d9-v584z ready=true restarts=1
+under policy: pod api-854c54dfb5-rbbrv ready=true restarts: before run=0, after=0
+under policy: pod postgres-64488f74d9-v584z ready=true restarts: before run=1, after=1 (restarts=1 were there before this run began; none added)
 under policy, 25 s later: /readyz still 200

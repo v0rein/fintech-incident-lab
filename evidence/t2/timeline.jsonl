@@ -1,0 +1,8 @@
+{"t": "2026-12-05T08:48:36.727Z", "stage": 0, "event": "warmup-start"}
+{"t": "2026-12-05T08:48:44.991Z", "stage": 0, "event": "warmup-done"}
+{"t": "2026-12-05T08:48:45.040Z", "stage": 1, "event": "start"}
+{"t": "2026-12-05T08:48:45.127Z", "stage": 1, "event": "end"}
+{"t": "2026-12-05T08:48:45.178Z", "stage": 2, "event": "start"}
+{"t": "2026-12-05T08:48:47.900Z", "stage": 2, "event": "end"}
+{"t": "2026-12-05T08:48:47.957Z", "stage": 3, "event": "start"}
+{"t": "2026-12-05T08:49:44.896Z", "stage": 3, "event": "end"}

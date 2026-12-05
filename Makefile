@@ -100,6 +100,13 @@ up: cluster image-v1 kyverno policies
 	grep -q 'image: kind-registry:5000/api@sha256:' $$tmp || { echo "rendered api manifest has no digest image; refusing to apply a tag" >&2; exit 1; }; \
 	kubectl apply -f $$tmp
 	kubectl -n lab rollout status deploy/api --timeout=180s
+	$(MAKE) --no-print-directory netpol
+
+# Default-deny plus the explicit allows for namespace lab. Applied by `make up` only AFTER the app is Ready, so a
+# fresh cluster ends in the same state as a running one. Idempotent. `make attack` removes and re-applies it in stage 3.
+.PHONY: netpol
+netpol:
+	kubectl apply -f deploy/networkpolicy.yaml
 
 down: cluster-down
 

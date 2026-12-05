@@ -1,0 +1,1 @@
+kind-registry:5000/api@sha256:500e41d41b90f4619b5ccfab1c87c6d88e8fb2cfe5bc19df1853c78af7fec14b
