@@ -1,0 +1,1 @@
+Policy verify-signature failed: image is not signed by the lab cosign key; verification details: image "kind-registry:5000/lab/unsigned@sha256:1d43b6aa2fe79a676413e46bbef7cabd5ecb4766d4547d9357eaba145d0607e2", attestor "labkey": failed to verify cosign signatures: no signatures found 

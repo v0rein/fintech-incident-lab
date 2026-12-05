@@ -1,6 +1,6 @@
 # fintech-incident-lab
 
-One incident, end to end, on a laptop: an attacker gets a shell in a small Go money-transfer API running on a kind cluster, and the lab measures what stops, detects and recovers from it. The controls under test are Kyverno admission, Falco runtime detection, NetworkPolicy and an availability SLO. Phase 1 (admission control) is built and runs; the rest is not built yet. See [Proven / not proven](#proven--not-proven).
+One incident, end to end, on a laptop: an attacker gets a shell in a small Go money-transfer API running on a kind cluster, and the lab measures what stops, detects and recovers from it. The controls under test are Kyverno admission, Falco runtime detection, NetworkPolicy and an availability SLO. Admission control, runtime detection and the NetworkPolicy stage are built and run; the SLO, recovery and cloud stages are not built yet. See [Proven / not proven](#proven--not-proven).
 
 The app is a Go transfer API with Postgres (accounts, transfers). It ships with one deliberate, labelled weakness: `POST /diag` in the `v1` image runs a shell command built from user input (`internal/api/diag_unsafe.go`, compiled only with `-tags lab_unsafe`). The `v2` image is the fix: a safe resolver, no shell in the image. The lab attacks only its own app, on loopback; there is no exploit tooling beyond that.
 
@@ -8,9 +8,9 @@ The app is a Go transfer API with Postgres (accounts, transfers). It ships with 
 
 | # | Stage | Control | Status |
 |---|---|---|---|
-| 1 | Attacker gets a shell in the API pod via `/diag` | Falco rules: shell spawned, sensitive file read, unexpected outbound | **Proven locally**, `make falco` + `make events`: a shell injected through `/diag` with no TTY is alerted in about 0.1 to 0.2 s (Falcosidekick log), and 5,600+ ordinary requests per run raise zero lab-rule alerts. Telegram delivery is wired but not exercised. Limits: `docs/decisions.md` |
+| 1 | Attacker gets a shell in the API pod via `/diag` | Falco rules: shell spawned, sensitive file read, unexpected outbound | **Proven locally**, `make falco` + `make events`: a shell injected through `/diag` with no TTY is alerted in about 0.1 to 0.2 s (Falcosidekick log), and 5,600+ ordinary requests per run raise zero lab-rule alerts. Telegram delivery is wired but not exercised. `make attack` runs it end to end after a Falco warm-up canary and `scripts/timeline.py report` prints MTTD (first lab-rule alert at or after the stage-1 start). Limits: `docs/decisions.md` |
 | 2 | Attacker launches their own pod: unsigned image, privileged, root, host mounts | Kyverno admission (`policies/`) | **Proven**, `make demo-admission` |
-| 3 | Attacker reaches other services or sends data out | NetworkPolicy default-deny with explicit allows | Pending. Spike 01 shows the default CNI enforces policy; the lab policies are not written |
+| 3 | Attacker reaches other services or sends data out | NetworkPolicy default-deny with explicit allows (`deploy/networkpolicy.yaml`) | **Proven locally**, `make attack RUN=<id>`: the app pod reaches the lab registry before the policy and times out after it; from an in-cluster pod in `lab-client` the API answers `/readyz` 200 and accepts a write, Postgres is unreachable directly, an unrelated namespace is blocked, and both app pods stay Ready (probe traffic survives default-deny). `make smoke` cannot show any of this: port-forward bypasses NetworkPolicy |
 | 4 | Attacker uses cloud credentials found in the pod | Short-lived credentials scoped to one S3 prefix | Pending, AWS half not started |
 | 5 | SRE view: SLO burn, scripted recovery to the fixed `v2` image, credential rotation | Prometheus/Grafana, rollout | Pending |
 | 6 | Blameless postmortem, incident-notice draft, control-to-ISO 27001 table | Docs from the real timeline | Pending |
@@ -31,6 +31,18 @@ Without a cluster: `make test` (unit tests), `make test-int` (against a throwawa
 
 `make up` writes `.env` (database password, gitignored, never printed). It does not create the cosign key: `make sign` reads `.keys/cosign.key` and `.keys/cosign.password`, which are gitignored and exist only on the author's machine. The committed `policies/cosign.pub` is the matching public key. To run `make up` from a fresh clone, generate your own pair (`cosign generate-key-pair --output-key-prefix .keys/cosign`, see spike 03) and replace the key in `policies/verify-signature.yaml` and `policies/cosign.pub`; otherwise the signing step fails. Making this one command is not done.
 
+## Run the attack (stages 1 to 3)
+
+Needs phase 1 running plus `make falco`. Stage 1 needs the `v1` image (the default from `make up`).
+
+```bash
+make attack RUN=t1                       # warm-up canary, stages 1 to 3, evidence under evidence/t1/
+python3 scripts/timeline.py report t1    # MTTD, MTTR
+make selfcheck                           # MTTD/MTTR arithmetic fixtures, no cluster (also a CI gate)
+```
+
+The script refuses any kube context but `kind-incident-lab`, attacks only this lab's own API, and leaves `deploy/networkpolicy.yaml` applied afterwards. Run ids are single-use. MTTD is the first lab-rule alert at or after the stage-1 start mark; the run first loops a harmless canary until Falco alerts, so Falco's 5 to 40 s warm-up never lands in the measurement. Without a restore mark (written by the recovery step, not built yet) `report` prints `MTTR: not restored`. Committed per run: Kyverno denial texts, the stage-3 before/after lines, the Falco alerts and the first alert. Raw responses stay in the gitignored `evidence/<run>/raw/`, and the script fails if the DB password or a connection string appears anywhere under `evidence/<run>/`.
+
 ## What each spike proved
 
 - [Spike 01, cluster and NetworkPolicy](docs/spikes/01-cluster-networkpolicy.md): kind's default CNI (kindnet) enforces default-deny ingress and egress plus one allow rule, so no Calico install is needed.
@@ -43,12 +55,13 @@ Policy design and the exact deny rules are in [docs/decisions.md](docs/decisions
 
 Proven:
 
+- NetworkPolicy stage and end-to-end detection time (`make attack`, see "Run the attack"): outbound from the app works before the policy and times out after; in-cluster client in `lab-client` reaches the API, an unrelated namespace and a direct Postgres connection are blocked, both pods stay Ready. MTTD is measured from the stage-1 start to the first lab-rule alert, Telegram delivery not included. Not proven: the kubelet-probe survival was checked on this kindnet only, and MTTD here is one run on one machine, not a distribution.
 - Admission control in namespace `lab`: unsigned images, other registries, privileged pods, added capabilities, root, missing limits, `hostPID`/`hostIPC`/`hostNetwork`, `hostPath`, `hostPort` and non-allowlisted volume types are denied, each with its own reason (`make demo-admission`, and offline `make test-policies`: 37 Kyverno CLI results plus a one-reason-per-fixture check). The signed, hardened API is admitted.
 - Money invariant: zero or negative amounts, same-account, unknown-account and overdraft transfers change no balance; 2000 concurrent transfers conserve the total (unit tests, and Postgres integration tests).
 - Falco stage 1 (`make falco`, `make events`): three lab rules on the `api` container (unexpected process, sensitive file read, unexpected outbound). The `/diag` injection with no TTY fires the process rule, which the stock "Terminal shell in container" rule does not. A padded payload past Falco's ~4096-byte cmdline truncation still alerts (the benign-`getent` exemption is capped at 253 characters); ordinary traffic and `make smoke` give zero lab-rule alerts. `make lint-falco` validates the rules offline and runs as the `falco-lint` CI job.
 - `make check-images`: the `v2` image has no shell and its binary lacks the unsafe command string; `v1` has both. This is a CI gate, so the planted weakness cannot reach `v2`.
 
-Not proven (pending): end-to-end time-to-detect with the attack script (Task 10; the 0.1 to 0.2 s above is a manual measurement of one alert, Telegram not included); NetworkPolicy stage; SLO, error-budget alert, recovery and time-to-restore; AWS identity (short-lived scoped credentials, CloudTrail evidence); the compliance map.
+Not proven (pending): SLO, error-budget alert, recovery and time-to-restore; AWS identity (short-lived scoped credentials, CloudTrail evidence); the compliance map.
 
 By design, not gaps to fix: the API has no authentication, so anyone who can reach it can open accounts and move money. There are no idempotency keys, so a client retrying after a lost reply can double-spend. `/diag` on `v2` resolves names, which can map cluster-internal services and cause outbound DNS; that is reconnaissance help, and the NetworkPolicy and Falco stages are what answer it. Falco does not see DNS exfiltration through the allow-listed port 53, nor tunnelling out through the Postgres Service; see docs/decisions.md "Falco detector limits".
 
