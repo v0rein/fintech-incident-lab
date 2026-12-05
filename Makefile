@@ -169,3 +169,16 @@ SINCE ?= 10m
 RULE ?=
 events:
 	@kubectl -n falco logs deploy/falco-falcosidekick --since=$(SINCE) $(if $(FOLLOW),-f,) | grep --line-buffered "Falco's payload" | grep --line-buffered -F -- '$(RULE)'
+
+# Stages 1 to 3 against the lab's own API. make attack RUN=t1 ; the run id names evidence/<RUN>/.
+# selfcheck is pure Python (no cluster) and is a CI gate: MTTD/MTTR arithmetic and its failure modes.
+RUN ?=
+.PHONY: attack selfcheck
+
+attack:
+	@[ -n "$(RUN)" ] || { echo "usage: make attack RUN=<id>" >&2; exit 2; }
+	python3 scripts/timeline.py --selfcheck
+	bash scripts/attack.sh $(RUN)
+
+selfcheck:
+	python3 scripts/timeline.py --selfcheck

@@ -1,0 +1,1 @@
+Policy pod-hardening failed: privileged containers are not allowed in lab 

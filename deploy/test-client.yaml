@@ -1,0 +1,26 @@
+# In-cluster test client for the NetworkPolicy checks. Its own namespace, NOT lab: the Kyverno policies match
+# only namespace lab, so this unsigned busybox is not denied there (docs/decisions.md, "Task 10 test client").
+# Crossing a namespace boundary is also the realistic test of the API ingress allow.
+apiVersion: v1
+kind: Namespace
+metadata: {name: lab-client}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: client, namespace: lab-client, labels: {app: client}}
+spec:
+  automountServiceAccountToken: false
+  terminationGracePeriodSeconds: 0
+  containers:
+    - name: c
+      image: kind-registry:5000/busybox:1.37
+      command: ["sleep", "86400"]
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities: {drop: [ALL]}
+        seccompProfile: {type: RuntimeDefault}
+      resources:
+        limits: {cpu: 50m, memory: 16Mi}

@@ -70,6 +70,19 @@ jobs:
       - name: Linter rejects an empty and a broken file, then validates falco/rules.yaml (warnings fail)
         run: make lint-falco
 
+  timeline-selfcheck:
+    name: timeline selfcheck (MTTD/MTTR arithmetic, pure Python)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Fixtures for MTTD (earliest alert at or after start), MTTR, not detected, not restored, malformed lines
+        run: make selfcheck
+
   gitleaks:
     name: gitleaks (full history)
     runs-on: ubuntu-24.04
@@ -131,7 +144,7 @@ jobs:
     timeout-minutes: 5
     permissions: {}
     if: always()
-    needs: [go-test, policy-test, falco-lint, gitleaks, image-build, govulncheck]
+    needs: [go-test, policy-test, falco-lint, timeline-selfcheck, gitleaks, image-build, govulncheck]
     env:
       RESULTS: ${{ toJSON(needs) }}
     steps:
