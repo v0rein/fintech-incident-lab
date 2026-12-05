@@ -8,7 +8,7 @@ Blameless postmortem of one scripted incident against this lab's own API, in its
 
 A deliberately weak endpoint (`POST /diag` in the `v1` image) let the scripted attacker run shell commands inside the API pod. Falco detected the first command 0.018 s after it was sent. Kyverno refused the two pods the attacker tried to start (unsigned image, privileged). The NetworkPolicy stopped the pod's outbound connection and the pod-to-database path from other namespaces. The attacker then started 16 CPU-burner processes inside the pod, which pushed the p99 latency of `POST /transfers` to about 1 s with no 5xx errors and fired `ApiLatencyBudgetBurn` about 151 s after the burn started. The scripted responder then replaced the pod with the fixed `v2` image (signed, deployed by digest), rotated the database password, and terminated the old database sessions; that containment took 42.9 s. The SLO signals came back inside budget 550.3 s after the attack began, most of that being a deliberate wait and the 5-minute window of the SLO queries draining.
 
-What this run does not show: stage 4 (use of cloud credentials found in the pod) was not run, because the lab has no cloud half that could be proven (see [Not covered](#not-covered)); `ApiDown` and `ApiRequestsCanceledHigh` never fired; and the response was scripted, so no human decision time is measured.
+What this run does not show: stage 4 (use of cloud credentials found in the pod) was not run, because the lab has no cloud half that could be proven (see [Not covered](#not-covered)); `ApiDown` and `ApiRequestsCanceledHigh` did not fire in this run; and the response was scripted, so no human decision time is measured.
 
 ## Impact
 
